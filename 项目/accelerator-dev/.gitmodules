@@ -1,3 +1,0 @@
-[submodule "tools/graph500"]
-	path = tools/graph500
-	url = https://github.com/graph500/graph500.git
