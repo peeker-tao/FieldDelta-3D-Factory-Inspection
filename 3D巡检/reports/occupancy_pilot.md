@@ -4,6 +4,16 @@
 > - 本轮默认工位 `toolbox-station-01` 的 `T0~T7` 全部为**程序化合成的软件联调数据（`synthetic: true`，非实测复扫）**：T0 空置基准；T1 空置对照；T2 占用对照（工具箱移入检修区 B）；T3 遮挡对照（部分检修区被遮挡/盲区）；T4 移除对照（移回检修区外 A）；T5 区域外对照（放到检修区外 C）；T6 单位错误对照（`units=mm`）；T7 配准失败对照（整幅点云平移且控制点超差）。
 > - 现有真实 IRIS-v2 LiDAR 与 VGGT 仍来自**同一期现场**，只保留在“独立演示”入口，不作真实双期比对。
 > - 当前**没有真实工位同一检修区的独立复扫数据**，因此真实工位验收项、未参与开发人员的操作计时、真实检出率/误报率/定位精度**全部待实测**，本报告**不使用合成联调结果汇报现场检出率、误报或精度**；下文验收结果仅证明软件流程与失败处理按设计工作。
+> - 管理员工位配置、真实工位 manifest 导入、现场六类对照验收记录模板与常见报错处理见配套手册 `reports/occupancy_operation_guide.md`。
+
+## 0. 需求条款与实现对应
+
+| 需求条款 | 实现位置 | 验证证据 |
+| --- | --- | --- |
+| 一、工位配置与日常巡检分离（一次性配置检修区/固定参考区/站位/基准/阈值；日常只选工位+复扫；高级设置收起；基准确认发布与版本保留；历史可追溯版本） | `backend/app/occupancy_inspection.py`（配置、TV/BV 版本、`build_inspect_payload`）、`backend/app/main.py`（`/api/occupancy/*`、`change_runs` 版本列与迁移）、`frontend/src/change.tsx`（管理员配置区、高级设置、自动基准/阈值） | `backend/tests/test_occupancy.py` 的配置/版本/基准测试；验收中 BV-0001→BV-0002 旧版保留并切回、TV-0001~0003 历史保留、运行记录含 `baseline_version`/`threshold_version` |
+| 二、可复核占用候选（配准残差/控制点失败→需重扫并保留证据；区内优先、区外单列；视线/遮挡与未观测不计空置；无深度证据标视线未验证；四种整体状态；复核结论） | `occupancy_inspection.py` 的 `classify_region_sightline`、`analyze_zone_coverage`、`check_control_points`、`apply_occupancy`；`change_inspection.py` 的 `units_not_metric`、配准失败清空候选 | 19 项占用测试；验收 T1/T2/T3/T4/T5/T6/T7 的 API 状态与界面状态、需重扫/需补拍原因、失败运行证据保留 |
+| 三、页面与证据流程（默认首屏；三维检修区边界；点击候选聚焦、同视角基准/复扫对照、照片与复核；历史重开同一证据；独立演示入口保留） | `frontend/src/change.tsx` 与 `frontend/src/App.tsx`：默认 `appMode='change'`、`ChangeScene` 检修区边界、候选/证据/复核/管理员/历史 UI、独立演示导航 | `scripts/verify_occupancy_demo.py`：`acceptance_result.json` `ok=true`、0 控制台错误/JS 异常/失败响应；14 张界面截图 + 5 张对照图 |
+| 四、真实现场验收（空置/占用/移除/遮挡/区域外/未参与人员操作） | 软件流程与导入校验已就绪（真实工位模板、manifest 校验、独立复扫去重、操作手册记录模板） | **待实测**：仓库无真实工位独立复扫；仅合成 T0~T7 验证软件行为，清单见第 6 节 |
 
 ## 1. 交付范围与修改文件
 
@@ -98,8 +108,11 @@
 - 截图与前后对照（`data/verification/occupancy/`）：
   - 界面流程：`01_default_occupancy_entry.png`、`01b_independent_demo_entry.png`、`02_empty_control.png`、`03a_occupancy_result_summary.png`、`03_occupancy_candidate_focus.png`、`03b_same_view_evidence_and_photos.png`、`04_review_confirmed_occupancy.png`、`05_removal_recovered_empty.png`、`06_history_reopen_same_evidence.png`、`07_occluded_insufficient_retake_areas.png`、`08_outside_zone_not_alerted.png`、`09_unit_mismatch_need_rescan.png`、`10_registration_failed_need_rescan.png`、`11_admin_config_baseline_versions.png`。
   - 前后对照/证据图：`comparison_baseline.png`、`comparison_rescan.png`、`comparison_overlay.png`、`comparison_photo_1.png`、`comparison_photo_2.png`。
+  - 说明：`.gitignore` 忽略 `3D巡检/data/`，上述截图、验收 JSON 与 `inspection.sqlite3` 不随 Git 仓库分发（保留在本地工作区）；可在启动后端后运行 `python scripts\verify_occupancy_demo.py` 在本机重新生成。截图清单与验收数字已写入本报告和 `README.md`。
 
 ## 6. 待实测项目（现场验收清单）
+
+> 每类对照的现场操作步骤、验收记录字段与报告模板见 `reports/occupancy_operation_guide.md` 第 7 节；现场结果只填写真实采集数字。
 
 1. **真实工位独立采集**：同一检修区、同一坐标系下采集空置基准 + 多轮独立空置复扫（非合成、非复用同一文件/同一采集批次）；用其中一轮设定容差和阈值（TV-xxxx），其余轮次固定参数统计真实误报。当前状态：**待实测/待验收**。
 2. **真实占用对照**：工具箱真实放入检修区再独立复扫，验证能标出箱子位置（与现场独立测量对照）、巡检员回看证据并“确认占用”。当前：**待实测**。

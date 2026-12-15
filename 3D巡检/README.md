@@ -1,11 +1,38 @@
-# 基于 VGGT 的工业设备间三维巡检系统（真实 IRIS-v2 Zone A 主线）
+# 基于 VGGT 的工业设备间三维巡检系统（FieldDelta · 固定工位检修区占用巡检）
 
-> 当前交付主线已切换为 **真实 IRIS-v2 全景裁切 → 官方 VGGT-1B 推理 → 真实点云/关键帧接入页面 → 点击关键帧照片创建设备巡检点 → 三维标记聚焦**，并在其上完成 **双视角同部位米制三维定位验证**（两个关键帧各自独立落点、一致性检查、局部表面融合、第三视角复核、页面交互与记录回看），以及 **真实工厂双期点云变化巡检**（两期采集管理 → 预检/配准/共同范围/可见性 → 双向变化候选 → 复核/移位配对/历史记录）。
+> **当前默认入口**是第六轮的 **固定工位检修区占用巡检试点**：工位一次性配置（检修区、固定配准参考区、站位、固定控制点、阈值版本、已确认空置基准版本）与日常巡检分离；巡检员只需选工位、选择/导入本次复扫并复核占用候选，系统自动采用当前有效空置基准与阈值，并提供视线/遮挡判断、未观测区域统计、需重扫/需补拍提示与完整证据追溯。
+> 既有能力全部保留：**真实 IRIS-v2 全景裁切 → 官方 VGGT-1B 推理 → 真实点云/关键帧接入页面 → 关键帧照片创建巡检点 → 三维标记聚焦**、**双视角同部位米制三维定位验证**、**真实工厂双期点云变化巡检**（两期采集管理 → 预检/配准/共同范围/可见性 → 双向变化候选 → 复核/移位配对/历史记录）、**动态齿轮台架视频巡检**；这些入口统一收在顶部「独立演示（IRIS / VGGT / 双视角 / 齿轮）」。
 > 红外/双光巡检、仪表越界检测保留为下一阶段/模拟联调能力，均在界面中标明“模拟样例（非实测）”。
+
+## 文档导航
+
+| 文档 | 内容 |
+| --- | --- |
+| `reports/occupancy_pilot.md` | 第六轮占用巡检交付报告：修改文件、工位配置说明、候选/视线/覆盖判定、各轮数据来源、软件联调验收结果、待实测清单 |
+| `reports/occupancy_operation_guide.md` | **操作手册**：管理员工位配置与接口、真实工位 manifest 导入、空置基准/阈值标定流程、日常巡检、现场六类对照验收记录模板、常见报错处理 |
+| `reports/real_station_change_inspection.md` | 第五轮真实工位接入准备与正式阈值说明 |
+| `reports/change_inspection.md` | 第四轮双期点云变化巡检技术与验收记录 |
+| `reports/dynamic_gear_demo.md`、`reports/vggt_presets_comparison.md` | 第三轮齿轮台架视频巡检与 VGGT 点云预设对照 |
+| `reports/vggt_geometry_improvement.md`、`reports/two_view_acceptance.md` | VGGT 阀门区域几何优化与双视角同部位验证 |
+| 下方各「本次交付」章节 | 第一~六轮逐轮交付记录（按时间倒序保留） |
+
+**快速开始（Windows PowerShell）**
+
+```powershell
+Set-Location 'D:\document\工创赛\3D巡检'
+# 后端
+.\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --app-dir 'D:\document\工创赛\3D巡检' --host 127.0.0.1 --port 8000
+# 前端构建后缓存模式启动（单入口 http://127.0.0.1:8000/）
+Set-Location 'D:\document\工创赛\3D巡检\frontend'; npm.cmd run build
+Set-Location 'D:\document\工创赛\3D巡检'; .\scripts\run_cached.ps1
+# 后端测试 / 浏览器验收（合成对照，非现场）
+.\.venv\Scripts\python.exe -m unittest discover -s backend\tests -t .
+.\.venv\Scripts\python.exe scripts\verify_occupancy_demo.py
+```
 
 ## 本次交付（第六轮）：固定工位检修区占用巡检试点（FieldDelta Occupancy Pilot）
 
-> **数据声明**：默认工位 `toolbox-station-01` 的 `T0~T7` 均为**程序化合成的软件联调数据（`synthetic: true`）**，不是实测复扫；T0 空置基准、T1 空置对照、T2 占用对照（检修区内 B）、T3 遮挡对照、T4 移除对照、T5 区域外对照、T6 单位错误（mm）、T7 配准失败。真实 IRIS-v2 LiDAR/VGGT 仍是同一期真实资产，只保留在“独立演示”入口。当前没有真实工位同一检修区的独立复扫，**现场检出率、误报率、定位精度、未参与开发人员操作验收均待实测**，本报告不使用合成结果代替现场指标。详见 `reports/occupancy_pilot.md`。
+> **数据声明**：默认工位 `toolbox-station-01` 的 `T0~T7` 均为**程序化合成的软件联调数据（`synthetic: true`）**，不是实测复扫；T0 空置基准、T1 空置对照、T2 占用对照（检修区内 B）、T3 遮挡对照、T4 移除对照、T5 区域外对照、T6 单位错误（mm）、T7 配准失败。真实 IRIS-v2 LiDAR/VGGT 仍是同一期真实资产，只保留在“独立演示”入口。当前没有真实工位同一检修区的独立复扫，**现场检出率、误报率、定位精度、未参与开发人员操作验收均待实测**，本报告不使用合成结果代替现场指标。详见 `reports/occupancy_pilot.md`，管理员配置、真实工位导入与现场验收步骤见 `reports/occupancy_operation_guide.md`。
 
 ### 1. 工位配置与日常巡检分离
 - 新增 `backend/app/occupancy_inspection.py`：工位管理员一次配置检修区边界、固定配准参考区、配准排除区（自动追加检修区精确边界）、采集站位说明、固定控制点及容差、采集路线、阈值版本（TV-xxxx，保留历史）与已确认空置基准版本（BV-xxxx，发布需 `confirm=true` 明确确认，旧版本保留可切换）。
