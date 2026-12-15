@@ -1,0 +1,21 @@
+# 编辑器
+.vscode/
+
+# Python 环境与缓存
+.venv/
+.venv-vggt/
+__pycache__/
+*.py[cod]
+
+# Node / 前端构建
+node_modules/
+.npm-cache/
+frontend/dist/
+
+# 大体积模型、第三方库与运行数据
+3D巡检/models/
+3D巡检/third_party/
+3D巡检/data/
+
+# 日志与临时文件
+*.log

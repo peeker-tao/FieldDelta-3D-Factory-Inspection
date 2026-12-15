@@ -1,0 +1,39 @@
+{
+  "source_dataset": "IRIS-v2 Zone A",
+  "source_license": "CC-BY-NC-ND-4.0",
+  "note": "相邻站点（1018/1019/1027/1028，站间距 1.7–3.2 m）共同朝向同一红色立柱/阀门与相邻管段，HFOV 70° 裁切以限定局部设备区域；用于 VGGT 位姿核对、BA 与已知 IRIS 位姿多视图立体对照。目标点（IRIS 米制）: [22.6695, 9.8683, 151.8018]。",
+  "crops": [
+    {
+      "original_panorama": "PANO_CHOP_1018.jpg",
+      "yaw_deg": -79.9,
+      "pitch_deg": -5.7,
+      "hfov_deg": 70.0,
+      "output_width": 1024,
+      "output_height": 768
+    },
+    {
+      "original_panorama": "PANO_CHOP_1019.jpg",
+      "yaw_deg": 102.6,
+      "pitch_deg": -14.8,
+      "hfov_deg": 70.0,
+      "output_width": 1024,
+      "output_height": 768
+    },
+    {
+      "original_panorama": "PANO_CHOP_1027.jpg",
+      "yaw_deg": -145.7,
+      "pitch_deg": -20.2,
+      "hfov_deg": 70.0,
+      "output_width": 1024,
+      "output_height": 768
+    },
+    {
+      "original_panorama": "PANO_CHOP_1028.jpg",
+      "yaw_deg": 169.8,
+      "pitch_deg": -15.8,
+      "hfov_deg": 70.0,
+      "output_width": 1024,
+      "output_height": 768
+    }
+  ]
+}

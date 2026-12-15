@@ -1,0 +1,9 @@
+{
+  "asset_type": "simulated_demo_reference",
+  "device_id": "G-201",
+  "normal_angle_range_degrees": [35, 145],
+  "demo_roi_pixels": [0, 0, 480, 480],
+  "demo_dial_center_pixels": [240, 240],
+  "angle_convention": "0 degrees points right; angles increase counter-clockwise in image-corrected coordinates",
+  "note": "Replace with measured gauge ROI and verified normal range for the physical rig."
+}

@@ -1,0 +1,12 @@
+# Separate from backend/requirements.txt: the FastAPI backend does not require PyTorch.
+# Versions below were actually installed in .venv-vggt on Windows + Python 3.14.
+# CUDA 版 torch==2.14.1+cu130 / torchvision==0.29.1+cu130 可从
+# https://download.pytorch.org/whl/cu130 安装，但本机 Windows Smart App Control
+# 阻止了未签名 torch\lib\c10.dll（WinError 4551），因此真实推理回退使用 CPU 轮子。
+torch==2.15.0
+torchvision==0.29.2
+numpy==2.5.5
+pillow==13.0.0
+huggingface_hub==2.7.0
+einops==0.8.2
+safetensors==0.8.0

@@ -1,0 +1,31 @@
+{
+  "source_dataset": "IRIS-v2 Zone A",
+  "source_license": "CC-BY-NC-ND-4.0",
+  "note": "IRIS-v2 ZF 全景（Zone A 内 PANO_CHOP_1019 / PANO_CHOP_1027 / PANO_CHOP_1018）等距柱状投影裁切；主双视角面向同一白色泵体/黑色法兰盖/红色阀门组件，保留原始全景文件名、站点与裁切方向。",
+  "crops": [
+    {
+      "original_panorama": "PANO_CHOP_1018.jpg",
+      "yaw_deg": -75.0,
+      "pitch_deg": -7.9,
+      "hfov_deg": 75.0,
+      "output_width": 1024,
+      "output_height": 768
+    },
+    {
+      "original_panorama": "PANO_CHOP_1019.jpg",
+      "yaw_deg": 124.8,
+      "pitch_deg": -20.6,
+      "hfov_deg": 75.0,
+      "output_width": 1024,
+      "output_height": 768
+    },
+    {
+      "original_panorama": "PANO_CHOP_1027.jpg",
+      "yaw_deg": -164.9,
+      "pitch_deg": -25.6,
+      "hfov_deg": 75.0,
+      "output_width": 1024,
+      "output_height": 768
+    }
+  ]
+}
