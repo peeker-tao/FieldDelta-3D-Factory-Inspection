@@ -1,0 +1,521 @@
+"""Browser acceptance check for the REAL-DATA 3D motion annotation demo.
+
+Requires the backend running on 127.0.0.1:8000 and the motion demo assets built
+(scripts/fetch_motion_demo_data.py + scripts/prepare_motion_demo_data.py).
+
+Drives headless Chrome (CDP) through:
+- entering "真实运动 3D 标注" from the top navigation;
+- verifying registry/API/static assets (video / cloud.ply / evidence) are served;
+- each real case: 3D canvas (WebGL) + reconstructed cloud + 3D annotations +
+  evidence images + real source/license/declaration labels;
+- gear case: measured RPM readout, parameter change re-evaluation (deviation ->
+  alarm events), reset defaults back to normal, click event seeks video;
+- object case: in-zone events, event click seeks video, zone toggle changes
+  evaluation, event label edit, evidence modal;
+- collecting console errors / exceptions / failed requests.
+
+The footage is REAL public stock footage (Mixkit Free License); VGGT-1B runs on
+the real keyframes.  This acceptance proves the software integration and honest
+labels, NOT field detection accuracy (3D scale is relative, angular values are on
+the video timeline).
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import verify_change_demo as vc  # noqa: E402
+
+OUT_DIR = ROOT / "data" / "verification" / "motion"
+vc.OUT_DIR = OUT_DIR
+vc.PROFILE_DIR = ROOT / "data" / "_chrome_cdp_motion_profile"
+vc.PORT = 9225
+BASE = vc.BASE
+
+STAGE_JS = r"""
+(() => {
+  const q = (s) => document.querySelector(s)?.textContent?.trim().replace(/\s+/g, ' ') ?? null;
+  const canvas = document.querySelector('.motion-canvas canvas');
+  const video = document.querySelector('.motion-video-box video');
+  let webgl = null;
+  if (canvas) {
+    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+    webgl = Boolean(gl);
+  }
+  const imgs = [...document.querySelectorAll('.motion-evidence-grid img, .motion-evidence-strip img')];
+  return {
+    activeNav: q('.nav-item.active'),
+    caseCount: document.querySelectorAll('.motion-case').length,
+    activeCase: q('.motion-case.active b'),
+    activeCaseSub: q('.motion-case.active small'),
+    canvas: canvas ? { width: canvas.width, height: canvas.height, webgl } : null,
+    video: video ? {
+      src: video.getAttribute('src'),
+      readyState: video.readyState,
+      duration: Number.isFinite(video.duration) ? Number(video.duration.toFixed(3)) : null,
+      currentTime: Number((video.currentTime || 0).toFixed(3)),
+      width: video.videoWidth,
+      height: video.videoHeight,
+      paused: video.paused,
+    } : null,
+    liveChips: [...document.querySelectorAll('.motion-live-chip')].map((n) => n.textContent.trim()),
+    liveState: q('.motion-live .motion-state-chip'),
+    overallStatus: q('.motion-right .motion-panel .motion-state-chip'),
+    overallText: q('.motion-overall'),
+    metrics: [...document.querySelectorAll('.motion-metrics > div')].map((d) => d.textContent.trim().replace(/\s+/g, ' ')),
+    events: [...document.querySelectorAll('.motion-event')].slice(0, 6).map((n) => n.textContent.trim().replace(/\s+/g, ' ')),
+    eventCount: document.querySelectorAll('.motion-event').length,
+    evidence: imgs.map((img) => ({ ok: img.complete && img.naturalWidth > 0, src: img.getAttribute('src') })),
+    sourceText: q('.motion-side .motion-panel:nth-of-type(2)')?.slice(0, 500) ?? null,
+    reconstructionText: q('.motion-side .motion-panel:nth-of-type(3)')?.slice(0, 700) ?? null,
+    declarations: [...document.querySelectorAll('.motion-decl li')].map((li) => li.textContent.trim()),
+    note: q('.motion-panel .motion-note'),
+    cloudError: q('.layer-caption.error'),
+    loading: Boolean(document.querySelector('.motion-canvas-overlay.center')),
+    modal: Boolean(document.querySelector('.motion-modal')),
+    modalImg: q('.motion-modal-body img')?.slice(0, 200) ?? null,
+    params: [...document.querySelectorAll('.motion-form input')].map((i) => ({ type: i.type, value: i.type === 'checkbox' ? i.checked : i.value })),
+    timelineMarks: document.querySelectorAll('.motion-kf-mark').length,
+    spans: document.querySelectorAll('.motion-span').length,
+    toast: q('.toast'),
+  };
+})()
+"""
+
+
+def api_get(path: str):
+    with urllib.request.urlopen(BASE + path, timeout=30) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def fetch_status(url_path: str) -> tuple[int, str, int]:
+    full = url_path if url_path.startswith("http") else BASE + url_path
+    req = urllib.request.Request(full, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=60) as response:
+            data = response.read(4096)
+            length = int(response.headers.get("Content-Length") or len(data))
+            return response.status, response.headers.get("Content-Type", ""), length
+    except urllib.error.HTTPError as exc:
+        return int(exc.code), str(exc.headers.get("Content-Type", "")), 0
+    except Exception as exc:  # noqa: BLE001
+        return 0, str(exc), 0
+
+
+def click_case(cdp, title_part: str) -> None:
+    ok = cdp.evaluate(
+        f"""(() => {{
+          const nodes = [...document.querySelectorAll('.motion-case')];
+          const t = nodes.find((n) => (n.textContent || '').includes({json.dumps(title_part)}));
+          if (!t) return false;
+          t.click();
+          return true;
+        }})()"""
+    )
+    if not ok:
+        raise RuntimeError(f"找不到用例按钮：{title_part}")
+
+
+def set_range_or_number(cdp, selector: str, value: str) -> None:
+    ok = cdp.evaluate(
+        f"""(() => {{
+          const input = document.querySelector({json.dumps(selector)});
+          if (!input) return false;
+          const proto = input.type === 'checkbox' ? HTMLInputElement.prototype : HTMLInputElement.prototype;
+          const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+          if (input.type === 'checkbox') {{
+            input.click();
+            return true;
+          }}
+          setter?.call(input, {json.dumps(value)});
+          input.dispatchEvent(new Event('input', {{ bubbles: true }}));
+          input.dispatchEvent(new Event('change', {{ bubbles: true }}));
+          return true;
+        }})()"""
+    )
+    if not ok:
+        raise RuntimeError(f"找不到输入控件：{selector}")
+
+
+def click_first(cdp, selector: str) -> bool:
+    return bool(
+        cdp.evaluate(
+            f"""(() => {{
+              const el = document.querySelector({json.dumps(selector)});
+              if (!el) return false;
+              el.click();
+              return true;
+            }})()"""
+        )
+    )
+
+
+def wait_stage_ready(cdp, case_id: str, timeout: float = 45.0) -> dict:
+    def check():
+        state = cdp.evaluate(STAGE_JS)
+        if not isinstance(state, dict):
+            return None
+        video = state.get("video") or {}
+        if state.get("loading") or not state.get("canvas"):
+            return None
+        if state.get("cloudError"):
+            return None
+        if case_id not in str(video.get("src") or ""):
+            return None
+        if int(video.get("readyState") or 0) < 1:
+            return None
+        loaded = [e for e in (state.get("evidence") or []) if e.get("ok")]
+        if not loaded:
+            return None
+        return state
+
+    deadline = time.time() + timeout
+    last = None
+    while time.time() < deadline:
+        try:
+            state = check()
+            if state:
+                return state
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+        time.sleep(0.35)
+    raise TimeoutError(f"用例 {case_id} 舞台等待超时（最后错误：{last}）")
+
+
+def wait_cloud_ready(cdp, timeout: float = 40.0) -> None:
+    cdp.wait_js(
+        """(() => {
+          const err = document.querySelector('.layer-caption.error');
+          if (err) throw new Error('cloud error: ' + err.textContent);
+          const captions = [...document.querySelectorAll('.motion-stage .layer-caption')].map((n) => n.textContent || '');
+          const loading = captions.some((t) => t.includes('加载中'));
+          const canvas = document.querySelector('.motion-canvas canvas');
+          return Boolean(canvas && canvas.width > 10 && !loading);
+        })()""",
+        timeout,
+        "点云加载完成",
+    )
+
+
+def wait_eval_change(cdp, predicate_js: str, timeout: float = 15.0, desc: str = "") -> dict:
+    deadline = time.time() + timeout
+    last = None
+    while time.time() < deadline:
+        state = cdp.evaluate(STAGE_JS)
+        if isinstance(state, dict):
+            try:
+                if cdp.evaluate(f"(() => Boolean({predicate_js}))()"):
+                    return state
+            except Exception as exc:  # noqa: BLE001
+                last = exc
+        time.sleep(0.25)
+    raise TimeoutError(f"判定等待超时：{desc}（最后错误：{last}）")
+
+
+def main() -> int:
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    report: dict = {
+        "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "data_declaration": (
+            "真实公开拍摄视频素材（Mixkit Free License，非程序化合成）；三维几何为 VGGT-1B 相对尺度；"
+            "角速度/事件时间为视频时间轴实测；规则为演示性巡检逻辑，不代表现场检测精度。"
+        ),
+        "checks": {},
+        "screenshots": [],
+    }
+    proc = vc.launch_chrome()
+    cdp = None
+    try:
+        cdp = vc.CDP(vc.get_ws_url())
+        cdp.call("Page.enable")
+        cdp.call("Runtime.enable")
+        cdp.call("Log.enable")
+        cdp.call("Network.enable")
+        cdp.call(
+            "Emulation.setDeviceMetricsOverride",
+            {"width": 1720, "height": 1040, "deviceScaleFactor": 1, "mobile": False},
+        )
+        cdp.call("Page.navigate", {"url": f"{BASE}/"})
+        cdp.wait_js(
+            "Boolean(document.querySelector('.nav-item') && document.querySelector('.scene-id-chip'))",
+            30,
+            "主页面加载",
+        )
+
+        # ---------------- API & static assets ----------------
+        listing = api_get("/api/motion/cases")
+        report["checks"]["registry"] = {
+            "available": listing.get("available"),
+            "count": listing.get("count"),
+            "scale_status": listing.get("scale_status"),
+            "ids": [c.get("id") for c in listing.get("cases", [])],
+            "kinds": sorted({c.get("kind") for c in listing.get("cases", [])}),
+            "all_real_footage": all(
+                (c.get("source") or {}).get("is_real_footage") is True
+                and (c.get("source") or {}).get("synthetic") is False
+                for c in listing.get("cases", [])
+            ),
+            "all_have_license": all(bool((c.get("source") or {}).get("license")) for c in listing.get("cases", [])),
+            "all_have_3d": all(bool(c.get("has_3d")) for c in listing.get("cases", [])),
+        }
+        assert report["checks"]["registry"]["count"] == 4, "应有 4 个真实运动用例"
+        assert report["checks"]["registry"]["all_real_footage"], "所有用例必须标记真实素材"
+        assert report["checks"]["registry"]["all_have_3d"], "所有用例应有 3D 重建"
+
+        assets = {}
+        for case in listing.get("cases", []):
+            cid = case["id"]
+            detail = api_get(f"/api/motion/cases/{cid}")
+            assets[cid] = {
+                "detail_status": 200 if detail.get("id") == cid else 0,
+                "video": fetch_status(case["video_url"]),
+                "cloud": fetch_status(case["cloud_url"]),
+                "case_json": fetch_status(case["case_url"]),
+                "evidence": fetch_status("/" + case["evidence"][0]) if case.get("evidence") else None,
+                "evaluation_status": (detail.get("evaluation") or {}).get("summary", {}).get("overall_status"),
+                "declarations": len(detail.get("declarations") or []),
+                "cloud_points": (detail.get("reconstruction") or {}).get("cloud_points"),
+                "engine": (detail.get("reconstruction") or {}).get("engine"),
+                "video_seconds": (detail.get("video") or {}).get("duration_s"),
+                "scale_status": (detail.get("reconstruction") or {}).get("scale_status"),
+            }
+            for key in ("video", "cloud", "case_json"):
+                status = assets[cid][key][0]
+                if status != 200:
+                    raise RuntimeError(f"资产不可访问：{cid} {key} -> {assets[cid][key]}")
+        report["checks"]["assets"] = assets
+        eval_probe = api_get("/api/motion/cases/gear-clock-30674")
+        report["checks"]["gear_default_evaluation"] = eval_probe.get("evaluation", {}).get("summary")
+        missing_status = fetch_status("/api/motion/cases/not-exist")[0]
+        report["checks"]["missing_case_status"] = missing_status
+        assert missing_status == 404, "不存在的用例应返回 404"
+
+        # ---------------- enter motion mode from top nav ----------------
+        vc.click_text(cdp, ".nav-item", "真实运动 3D 标注")
+        cdp.wait_js("Boolean(document.querySelector('.motion-shell') && document.querySelectorAll('.motion-case').length >= 4)", 20, "运动演示工作区")
+        wait_cloud_ready(cdp)
+        first = wait_stage_ready(cdp, "gear-clock-30674")
+        report["checks"]["entry"] = {
+            "nav_items": cdp.evaluate("[...document.querySelectorAll('.nav-item')].map((b) => b.textContent.trim())"),
+            "active_nav": first["activeNav"],
+            "case_count": first["caseCount"],
+            "canvas_webgl": (first["canvas"] or {}).get("webgl"),
+        }
+        assert first["activeNav"] and "真实运动" in first["activeNav"], "顶部导航应高亮真实运动 3D 标注"
+        assert (first["canvas"] or {}).get("webgl"), "三维画布应具备 WebGL 上下文"
+        report["screenshots"].append(cdp.screenshot("01_motion_gear_case.png"))
+
+        # ---------------- gear case: default evaluation + parameter change ----------------
+        gear_state = first
+        report["checks"]["gear_default"] = {
+            "case": gear_state["activeCase"],
+            "overall_status": gear_state["overallStatus"],
+            "overall_text": gear_state["overallText"],
+            "event_count": gear_state["eventCount"],
+            "live_chips": gear_state["liveChips"],
+            "metrics": gear_state["metrics"],
+            "evidence_ok": any(e["ok"] for e in gear_state["evidence"]),
+            "evidence_loaded": sum(1 for e in gear_state["evidence"] if e["ok"]),
+            "evidence_count": len(gear_state["evidence"]),
+            "source_text": gear_state["sourceText"],
+            "reconstruction_text": gear_state["reconstructionText"],
+            "declarations": gear_state["declarations"],
+            "timeline_marks": gear_state["timelineMarks"],
+            "video": gear_state["video"],
+        }
+        assert gear_state["eventCount"] == 0, "默认参数下稳定转动齿轮不应有异常事件"
+        assert "正常" in str(gear_state["overallStatus"]), "默认参数应判定正常"
+        assert "真实视频" in str(gear_state["sourceText"]) or "Mixkit" in str(gear_state["sourceText"]), "应显示真实素材来源"
+        assert "相对尺度" in str(gear_state["reconstructionText"]), "应标注 VGGT 相对尺度"
+        assert len(gear_state["declarations"]) >= 3, "应列出如实声明"
+        assert gear_state["evidence"] and any(e["ok"] for e in gear_state["evidence"]), "证据图应加载"
+
+        # set target_rpm far away -> deviation/stop events appear
+        set_range_or_number(cdp, ".motion-form input[type=number]", "1.2")
+        after_change = wait_eval_change(
+            cdp, "document.querySelectorAll('.motion-event').length > 0", 15, "齿轮参数调整后出现异常事件"
+        )
+        report["checks"]["gear_after_target_change"] = {
+            "params": after_change["params"],
+            "overall_status": after_change["overallStatus"],
+            "event_count": after_change["eventCount"],
+            "events": after_change["events"],
+            "spans": after_change["spans"],
+        }
+        assert after_change["eventCount"] > 0, "目标转速改为 1.2 后应检出偏差事件"
+        assert "异常" in str(after_change["overallStatus"]) or "检出" in str(after_change["overallStatus"]), "应显示检出异常"
+        report["screenshots"].append(cdp.screenshot("02_motion_gear_deviation_alarm.png"))
+
+        # click first event -> video seeks near peak
+        before_events = after_change["events"]
+        click_first(cdp, ".motion-event")
+        cdp.wait_js(
+            "(() => { const v = document.querySelector('.motion-video-box video'); return Boolean(v && v.currentTime > 0.05); })()",
+            10,
+            "点击事件跳转视频",
+        )
+        seek_state = cdp.evaluate(STAGE_JS)
+        report["checks"]["gear_event_seek"] = {
+            "video_time": seek_state["video"]["currentTime"],
+            "first_event": before_events[0] if before_events else None,
+            "live_chips": seek_state["liveChips"],
+            "live_state": seek_state["liveState"],
+        }
+        assert float(seek_state["video"]["currentTime"]) > 0.05, "点击事件应跳转视频时间"
+
+        # reset defaults -> back to normal
+        vc.click_text(cdp, ".motion-form button", "恢复默认参数")
+        after_reset = wait_eval_change(
+            cdp, "document.querySelectorAll('.motion-event').length === 0", 15, "恢复默认后无异常"
+        )
+        report["checks"]["gear_after_reset"] = {
+            "overall_status": after_reset["overallStatus"],
+            "event_count": after_reset["eventCount"],
+        }
+        assert "正常" in str(after_reset["overallStatus"]), "恢复默认参数后应回到正常"
+
+        # playback works
+        click_first(cdp, ".motion-play")
+        time.sleep(1.4)
+        play_state = cdp.evaluate(STAGE_JS)
+        report["checks"]["playback"] = {
+            "currentTime": play_state["video"]["currentTime"],
+            "paused": play_state["video"]["paused"],
+        }
+        assert float(play_state["video"]["currentTime"]) > 0.15, "播放按钮应推进视频"
+        click_first(cdp, ".motion-play")
+        time.sleep(0.4)
+
+        # ---------------- object cases ----------------
+        object_ids = [c for c in listing.get("cases", []) if c.get("kind") == "object_movement"]
+        object_checks = {}
+        for index, entry in enumerate(object_ids):
+            title_part = entry["title"].split(" · ")[0]
+            click_case(cdp, title_part)
+            cdp.wait_js(
+                f"Boolean(document.querySelector('.motion-case.active')?.textContent.includes({json.dumps(title_part)}))",
+                10,
+                f"切换到用例 {entry['id']}",
+            )
+            wait_cloud_ready(cdp)
+            state = wait_stage_ready(cdp, entry["id"])
+            record = {
+                "case": state["activeCase"],
+                "overall_status": state["overallStatus"],
+                "overall_text": state["overallText"],
+                "event_count": state["eventCount"],
+                "events": state["events"][:3],
+                "live_chips": state["liveChips"],
+                "metrics": state["metrics"],
+                "evidence_ok": any(e["ok"] for e in state["evidence"]),
+                "evidence_loaded": sum(1 for e in state["evidence"] if e["ok"]),
+                "source_text": state["sourceText"],
+                "declarations": len(state["declarations"]),
+                "video": state["video"],
+            }
+            if index == 0:
+                # first object case: detailed interactions
+                assert state["eventCount"] > 0, f"{entry['id']} 应检出移动目标事件"
+                assert any(e["ok"] for e in state["evidence"]), "证据图应加载"
+                report["screenshots"].append(cdp.screenshot("03_motion_object_case.png"))
+                clicked = cdp.evaluate("""(() => {
+                  const nodes = [...document.querySelectorAll('.motion-event')];
+                  const target = nodes.find((n) => {
+                    const m = (n.textContent || '').match(/峰值定位\\s*([0-9.]+)\\s*s/);
+                    return m && Number(m[1]) > 0.3;
+                  }) || nodes[nodes.length - 1];
+                  if (!target) return null;
+                  target.click();
+                  return target.textContent.trim().replace(/\\s+/g, ' ').slice(0, 160);
+                })()""")
+                time.sleep(0.7)
+                seek_state = cdp.evaluate(STAGE_JS)
+                record["event_seek_clicked"] = clicked
+                record["event_seek_video_time"] = seek_state["video"]["currentTime"]
+                assert clicked, "应存在可点击的物体事件"
+                assert float(seek_state["video"]["currentTime"]) > 0.2, "点击物体事件应跳转视频"
+                # evidence modal open/close
+                click_first(cdp, ".motion-evidence-grid .motion-evidence-thumb")
+                cdp.wait_js("Boolean(document.querySelector('.motion-modal'))", 8, "证据图放大")
+                report["screenshots"].append(cdp.screenshot("04_motion_evidence_modal.png"))
+                click_first(cdp, ".motion-modal-close")
+                cdp.wait_js("!document.querySelector('.motion-modal')", 8, "关闭证据图")
+                # zone toggle changes event count
+                before = state["eventCount"]
+                zone_selector = ".motion-form input[type=checkbox]"
+                click_first(cdp, zone_selector)
+                time.sleep(1.2)
+                toggled = cdp.evaluate(STAGE_JS)
+                record["zone_toggle"] = {
+                    "before_events": before,
+                    "after_events": toggled["eventCount"],
+                    "overall_status": toggled["overallStatus"],
+                }
+                click_first(cdp, zone_selector)
+                time.sleep(0.8)
+                # min_area high -> fewer events (large blobs filtered out)
+                set_range_or_number(cdp, ".motion-form input[type=range]", "5000")
+                filtered = wait_eval_change(
+                    cdp,
+                    f"document.querySelectorAll('.motion-event').length < {before}",
+                    15,
+                    "提高最小面积后事件减少",
+                )
+                record["min_area_filter"] = {
+                    "event_count": filtered["eventCount"],
+                    "overall_status": filtered["overallStatus"],
+                }
+                assert filtered["eventCount"] < before, "提高最小面积后事件数应减少"
+                vc.click_text(cdp, ".motion-form button", "恢复默认参数")
+                wait_eval_change(
+                    cdp,
+                    f"document.querySelectorAll('.motion-event').length === {before}",
+                    15,
+                    "物体用例恢复默认",
+                )
+            object_checks[entry["id"]] = record
+        report["checks"]["object_cases"] = object_checks
+        report["screenshots"].append(cdp.screenshot("05_motion_object_last_case.png"))
+
+        report["checks"]["console_errors"] = cdp.console_errors
+        report["checks"]["exceptions"] = cdp.exceptions
+        report["checks"]["failed_responses"] = cdp.failed_responses
+        assert not cdp.exceptions, f"页面出现 JS 异常：{cdp.exceptions}"
+        assert not cdp.failed_responses, f"页面存在失败请求：{cdp.failed_responses}"
+        report["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        report["status"] = "passed"
+    except Exception as exc:  # noqa: BLE001
+        report["status"] = "failed"
+        report["error"] = str(exc)
+        if cdp is not None:
+            try:
+                report["screenshots"].append(cdp.screenshot("99_failure_state.png"))
+            except Exception:  # noqa: BLE001
+                pass
+            report["checks"]["console_errors"] = cdp.console_errors
+            report["checks"]["exceptions"] = cdp.exceptions
+            report["checks"]["failed_responses"] = cdp.failed_responses
+        raise
+    finally:
+        if cdp is not None:
+            cdp.close()
+        try:
+            proc.terminate()
+        except Exception:  # noqa: BLE001
+            pass
+        (OUT_DIR / "acceptance_result.json").write_text(
+            json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        print(json.dumps({"status": report.get("status"), "error": report.get("error"), "screenshots": report.get("screenshots")}, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

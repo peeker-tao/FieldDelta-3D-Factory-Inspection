@@ -22,6 +22,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import change_inspection
+from . import motion_demo
 from . import occupancy_inspection
 from . import gear_monitor
 from .metric_localization import (
@@ -4543,6 +4544,43 @@ def changes_run_report(run_id: str) -> dict[str, Any]:
     return report
 
 
+@app.get("/api/motion/cases")
+def motion_cases() -> dict[str, Any]:
+    return motion_demo.case_public_list()
+
+
+@app.get("/api/motion/cases/{case_id}")
+def motion_case_detail(case_id: str) -> dict[str, Any]:
+    try:
+        return motion_demo.public_case_detail(case_id)
+    except motion_demo.MotionDemoError as exc:
+        raise HTTPException(
+            status_code=exc.status, detail={"code": exc.code, "message": exc.message}
+        ) from exc
+
+
+@app.post("/api/motion/cases/{case_id}/evaluate")
+def motion_case_evaluate(case_id: str, payload: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    try:
+        return motion_demo.evaluate_by_id(case_id, payload)
+    except motion_demo.MotionDemoError as exc:
+        raise HTTPException(
+            status_code=exc.status, detail={"code": exc.code, "message": exc.message}
+        ) from exc
+
+
+@app.get("/api/motion/cases/{case_id}/video")
+def motion_case_video(case_id: str):
+    try:
+        case = motion_demo.load_case(case_id)
+        path = motion_demo.case_video_path(case)
+    except motion_demo.MotionDemoError as exc:
+        raise HTTPException(
+            status_code=exc.status, detail={"code": exc.code, "message": exc.message}
+        ) from exc
+    return FileResponse(path, media_type="video/mp4")
+
+
 @app.api_route("/api/{rest:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
 def api_not_found(rest: str) -> dict[str, Any]:
     """Keep unknown API paths JSON 404 instead of falling back to the SPA."""
@@ -4587,6 +4625,7 @@ def static_assets(asset_path: str):
         ("data", "demo"),
         ("data", "scenes"),
         ("data", "changes"),
+        ("data", "motion"),
         ("frontend", "public"),
     )
     if allowed:
@@ -4596,6 +4635,7 @@ def static_assets(asset_path: str):
             DEMO_DIR.resolve(),
             (DATA_DIR / "scenes").resolve(),
             (DATA_DIR / "changes").resolve(),
+            (DATA_DIR / "motion").resolve(),
             (ROOT / "frontend" / "public").resolve(),
         ]
         if (

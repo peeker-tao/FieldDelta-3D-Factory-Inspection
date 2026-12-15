@@ -30,6 +30,7 @@ import { GearMonitorPanel } from './gear';
 import type { GearDevice, GearDisplayState, GearPoseState, GearRunDetail, GearRunSummary, GearVideo } from './gear';
 import { ChangeInspectionPanel, ChangeScene } from './change';
 import type { ChangeCatalog, ChangeRunDetail, ChangeRunSummary, ChangeViewMode } from './change';
+import { MotionWorkspace } from './motion';
 
 type Point = [number, number, number];
 type Device = { id: string; name: string; kind: string; state: string; position: Point; color: string };
@@ -1788,7 +1789,11 @@ function App() {
   const [pendingRetry, setPendingRetry] = useState<{ label: string; run: () => void } | null>(null);
   const [vggtFilter, setVggtFilter] = useState<VggtFilter>({ preset: 'balanced', tolerance: 0.05, minSupport: 1, minNeighbors: 20 });
   const [vggtStats, setVggtStats] = useState<VggtStats | null>(null);
-  const [appMode, setAppMode] = useState<'inspect' | 'change'>('change');
+  const [appMode, setAppMode] = useState<'inspect' | 'change' | 'motion'>(() => {
+    if (typeof window === 'undefined') return 'change';
+    const mode = new URLSearchParams(window.location.search).get('mode');
+    return mode === 'motion' || mode === 'inspect' || mode === 'change' ? mode : 'change';
+  });
   const [changeCatalog, setChangeCatalog] = useState<ChangeCatalog | null>(null);
   const [changeRuns, setChangeRuns] = useState<ChangeRunSummary[]>([]);
   const [activeChangeRun, setActiveChangeRun] = useState<ChangeRunDetail | null>(null);
@@ -2554,6 +2559,7 @@ function App() {
         </div>
         <nav className="top-nav">
           <button className={`nav-item ${appMode === 'change' ? 'active' : ''}`} onClick={() => setAppMode('change')}><Layers3 size={15} />检修区巡检</button>
+          <button className={`nav-item ${appMode === 'motion' ? 'active' : ''}`} onClick={() => setAppMode('motion')}><Activity size={15} />真实运动 3D 标注</button>
           <button className={`nav-item ${appMode === 'inspect' ? 'active' : ''}`} onClick={() => setAppMode('inspect')}><Activity size={15} />独立演示（IRIS / VGGT / 双视角 / 齿轮）</button>
           <button className="nav-item" onClick={() => setToast(scene?.demo ? '当前为程序化模拟场景（联调用）。' : `当前场景：${scene?.title}；来源：${scene?.source}；模型：${scene?.model ?? '—'}`)}><Layers3 size={15} />场景资产</button>
           <button className="nav-item" onClick={() => window.open(`${API}/api/inspections/export`, '_blank')}><Download size={15} />导出记录</button>
@@ -2582,6 +2588,9 @@ function App() {
         </div>
       )}
 
+      {appMode === 'motion' ? (
+        <MotionWorkspace onToast={setToast} />
+      ) : (
       <main className="workspace">
         <aside className="left-rail">
           <section className="panel asset-panel">
@@ -3076,6 +3085,7 @@ function App() {
           )}
         </aside>
       </main>
+      )}
       {toast && <div className="toast"><span className="toast-dot" />{toast}<button onClick={() => setToast('')}>×</button></div>}
     </div>
   );
