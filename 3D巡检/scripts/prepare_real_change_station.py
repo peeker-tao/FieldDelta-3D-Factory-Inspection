@@ -57,14 +57,27 @@ PLANNED_CAPTURES = [
         "role": "基准期",
         "capture_id": "real-T0-baseline",
         "independent_rescan": False,
-        "required": ["pointcloud.ply", "photos（至少 1 张）", "采集时间", "设备类型", "数据来源"],
+        "required": [
+            "pointcloud.ply",
+            "photos（至少 1 张）",
+            "采集时间",
+            "设备类型",
+            "数据来源",
+        ],
     },
     {
         "period": "T1",
         "role": "静止复扫（用于配准残差与静止误报标定）",
         "capture_id": "real-T1-static",
         "independent_rescan": True,
-        "required": ["pointcloud.ply", "photos（至少 1 张）", "采集时间", "设备类型", "数据来源", "独立采集批次号"],
+        "required": [
+            "pointcloud.ply",
+            "photos（至少 1 张）",
+            "采集时间",
+            "设备类型",
+            "数据来源",
+            "独立采集批次号",
+        ],
     },
     {
         "period": "T2",
@@ -140,17 +153,82 @@ def _manifest_template() -> dict:
             "units": "m",
             "common_roi": [-1.5, 0.0, -1.2, 1.5, 1.8, 1.2],
             "registration_reference_rois": [
-                {"name": "地面固定参考区（现场标注）", "min": [-1.5, 0.0, -1.2], "max": [1.5, 0.08, 1.2]},
-                {"name": "后墙/固定结构参考区（现场标注）", "min": [-1.5, 0.08, -1.3], "max": [1.5, 1.8, -1.1]},
+                {
+                    "name": "地面固定参考区（现场标注）",
+                    "min": [-1.5, 0.0, -1.2],
+                    "max": [1.5, 0.08, 1.2],
+                },
+                {
+                    "name": "后墙/固定结构参考区（现场标注）",
+                    "min": [-1.5, 0.08, -1.3],
+                    "max": [1.5, 1.8, -1.1],
+                },
             ],
             "exclude_rois": [
-                {"name": "工具箱可能变化区域（现场标注）", "min": [-0.95, 0.0, -0.05], "max": [0.8, 0.48, 0.65]}
+                {
+                    "name": "工具箱可能变化区域（现场标注）",
+                    "min": [-0.95, 0.0, -0.05],
+                    "max": [0.8, 0.48, 0.65],
+                }
             ],
             "default_params": {
                 "voxel_mm": 20.0,
                 "tolerance_mm": 60.0,
                 "min_voxels": 8,
                 "registration_mode": "pre_registered",
+            },
+            "occupancy": {
+                "enabled": False,
+                "inspection_zone": {
+                    "name": "检修区（现场标注后修改）",
+                    "min": [0.05, 0.0, 0.02],
+                    "max": [0.85, 0.45, 0.68],
+                },
+                "capture_standpoints": [
+                    {
+                        "id": "S1",
+                        "description": "固定采集站位 1（请填写现场说明与可选位置）",
+                    },
+                    {
+                        "id": "S2",
+                        "description": "固定采集站位 2（请填写现场说明与可选位置）",
+                    },
+                ],
+                "control_points": [
+                    {
+                        "id": "CP1",
+                        "position_m": [-1.5, 0.02, -1.2],
+                        "description": "固定控制点 1（请改为现场实测坐标）",
+                    },
+                    {
+                        "id": "CP2",
+                        "position_m": [0.0, 1.8, -1.38],
+                        "description": "固定控制点 2（请改为现场实测坐标）",
+                    },
+                    {
+                        "id": "CP3",
+                        "position_m": [1.2, 0.9, -1.05],
+                        "description": "固定控制点 3（请改为现场实测坐标）",
+                    },
+                ],
+                "control_point_tolerance_m": 0.08,
+                "acquisition_route": "pre_registered_ply",
+                "thresholds": {
+                    "voxel_mm": 20.0,
+                    "tolerance_mm": 60.0,
+                    "min_voxels": 8,
+                    "registration_mode": "pre_registered",
+                    "max_registration_p90_m": 0.05,
+                    "visibility_check": True,
+                    "version": 0,
+                    "version_id": "TV-0000",
+                    "updated_at": None,
+                    "note": "未保存现场阈值；管理员导入后先用空置对照轮次标定并保存版本",
+                },
+                "threshold_history": [],
+                "baseline_versions": [],
+                "active_baseline_version": None,
+                "note": "真实工位检修区配置模版：导入已配准米制 PLY 后，管理员按现场标注修改检修区、固定参考区、站位与固定控制点，并用空置复扫轮次确认空置基准版本和阈值版本；手机照片→每期独立 VGGT 时用固定控制点校验共同坐标与尺度。",
             },
             "note": "真实工位配置；ROI/固定参考区/排除区请按现场实际坐标修改。",
         },
@@ -170,7 +248,10 @@ def _manifest_template() -> dict:
                 "units": "m",
                 "camera_poses": [],
                 "occluded_rois": [],
-                "transform": {"type": "identity", "note": "已配准到工位米制坐标；或填写变换矩阵"},
+                "transform": {
+                    "type": "identity",
+                    "note": "已配准到工位米制坐标；或填写变换矩阵",
+                },
                 "note": "T0 基准期真实采集；工具箱放在 A。",
             },
             {
@@ -188,7 +269,10 @@ def _manifest_template() -> dict:
                 "units": "m",
                 "camera_poses": [],
                 "occluded_rois": [],
-                "transform": {"type": "identity", "note": "已配准到工位米制坐标；或填写变换矩阵"},
+                "transform": {
+                    "type": "identity",
+                    "note": "已配准到工位米制坐标；或填写变换矩阵",
+                },
                 "note": "T1 静止复扫：工具箱未移动，独立重新采集，用于配准残差与静止误报标定。",
             },
             {
@@ -206,8 +290,13 @@ def _manifest_template() -> dict:
                 "units": "m",
                 "camera_poses": [],
                 "occluded_rois": [],
-                "transform": {"type": "identity", "note": "已配准到工位米制坐标；或填写变换矩阵"},
-                "measurement": {"note": "可选：填写独立现场测量记录（如尺/全站仪测得的位移），无则不填"},
+                "transform": {
+                    "type": "identity",
+                    "note": "已配准到工位米制坐标；或填写变换矩阵",
+                },
+                "measurement": {
+                    "note": "可选：填写独立现场测量记录（如尺/全站仪测得的位移），无则不填"
+                },
                 "note": "T2 变化复扫：工具箱已移到 B，保留前后照片与现场测量记录。",
             },
         ],
@@ -226,7 +315,8 @@ def ensure_pending_files() -> None:
     template_path = STATION_DIR / "manifest.template.json"
     if not template_path.is_file():
         template_path.write_text(
-            json.dumps(_manifest_template(), ensure_ascii=False, indent=2), encoding="utf-8"
+            json.dumps(_manifest_template(), ensure_ascii=False, indent=2),
+            encoding="utf-8",
         )
     manifest_path = STATION_DIR / "manifest.json"
     if not manifest_path.is_file():
@@ -235,7 +325,9 @@ def ensure_pending_files() -> None:
             "待补采：请将示例路径替换为真实三期文件后运行 "
             "python scripts/prepare_real_change_station.py --manifest <本文件路径>。"
         )
-        manifest_path.write_text(json.dumps(template, ensure_ascii=False, indent=2), encoding="utf-8")
+        manifest_path.write_text(
+            json.dumps(template, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
 
 
 def pending_station_entry() -> dict:
@@ -252,6 +344,7 @@ def pending_station_entry() -> dict:
         "registration_reference_rois": template["registration_reference_rois"],
         "exclude_rois": template["exclude_rois"],
         "default_params": template["default_params"],
+        "occupancy": template.get("occupancy"),
         "default_baseline_id": "real-T0-baseline",
         "default_rescan_id": "real-T1-static",
         "demo_rescan_ids": {},
@@ -272,7 +365,8 @@ def prepare_pending(register: bool = True) -> dict:
         entry = pending_station_entry()
         if STATION_ID in existing_ids:
             registry["stations"] = [
-                entry if item.get("id") == STATION_ID else item for item in registry["stations"]
+                entry if item.get("id") == STATION_ID else item
+                for item in registry["stations"]
             ]
         else:
             registry["stations"].append(entry)
@@ -304,7 +398,11 @@ def _resolve_data_path(value: str, label: str, issues: list[dict]) -> Path | Non
     if not candidate:
         issues.append({"field": label, "message": "路径为空"})
         return None
-    resolved = (ROOT / candidate).resolve() if not candidate.is_absolute() else candidate.resolve()
+    resolved = (
+        (ROOT / candidate).resolve()
+        if not candidate.is_absolute()
+        else candidate.resolve()
+    )
     try:
         resolved.relative_to(DATA_DIR.resolve())
     except ValueError:
@@ -318,7 +416,9 @@ def _resolve_data_path(value: str, label: str, issues: list[dict]) -> Path | Non
 
 def validate_manifest(manifest: dict) -> tuple[dict, list[dict]]:
     issues: list[dict] = []
-    station = manifest.get("station") if isinstance(manifest.get("station"), dict) else {}
+    station = (
+        manifest.get("station") if isinstance(manifest.get("station"), dict) else {}
+    )
     station_id = str(station.get("id") or STATION_ID).strip()
     for key in ("id", "name", "source", "coordinate_system", "units"):
         if not str(station.get(key) or "").strip():
@@ -327,27 +427,50 @@ def validate_manifest(manifest: dict) -> tuple[dict, list[dict]]:
         issues.append({"field": "station.units", "message": "工位单位必须为米（m）"})
     roi = station.get("common_roi")
     if not isinstance(roi, list) or len(roi) != 6:
-        issues.append({"field": "station.common_roi", "message": "共同可观测 ROI 需要 6 个数"})
+        issues.append(
+            {"field": "station.common_roi", "message": "共同可观测 ROI 需要 6 个数"}
+        )
     reference_rois = station.get("registration_reference_rois")
     if not isinstance(reference_rois, list) or not reference_rois:
-        issues.append({"field": "station.registration_reference_rois", "message": "至少需要 1 个固定参考区（墙面/地面/固定支架）"})
+        issues.append(
+            {
+                "field": "station.registration_reference_rois",
+                "message": "至少需要 1 个固定参考区（墙面/地面/固定支架）",
+            }
+        )
     exclude_rois = station.get("exclude_rois")
     if not isinstance(exclude_rois, list) or not exclude_rois:
-        issues.append({"field": "station.exclude_rois", "message": "需要提供变化区域排除区（避免工具箱区域参与配准）"})
+        issues.append(
+            {
+                "field": "station.exclude_rois",
+                "message": "需要提供变化区域排除区（避免工具箱区域参与配准）",
+            }
+        )
 
-    captures = manifest.get("captures") if isinstance(manifest.get("captures"), list) else []
+    captures = (
+        manifest.get("captures") if isinstance(manifest.get("captures"), list) else []
+    )
     by_period: dict[str, dict] = {}
     for index, capture in enumerate(captures):
         if not isinstance(capture, dict):
-            issues.append({"field": f"captures[{index}]", "message": "采集条目格式无效"})
+            issues.append(
+                {"field": f"captures[{index}]", "message": "采集条目格式无效"}
+            )
             continue
         period = str(capture.get("period") or "").strip().upper()
         if period in by_period:
-            issues.append({"field": f"captures[{index}].period", "message": f"{period} 期次重复"})
+            issues.append(
+                {"field": f"captures[{index}].period", "message": f"{period} 期次重复"}
+            )
         by_period[period] = capture
     for period in ("T0", "T1", "T2"):
         if period not in by_period:
-            issues.append({"field": "captures", "message": f"缺少 {period} 采集（需 T0 基准期 / T1 静止复扫 / T2 变化复扫 三期）"})
+            issues.append(
+                {
+                    "field": "captures",
+                    "message": f"缺少 {period} 采集（需 T0 基准期 / T1 静止复扫 / T2 变化复扫 三期）",
+                }
+            )
 
     cloud_digests: dict[str, str] = {}
     photo_sets: dict[str, tuple[str, ...]] = {}
@@ -360,25 +483,57 @@ def validate_manifest(manifest: dict) -> tuple[dict, list[dict]]:
             continue
         prefix = f"captures.{period}"
         capture_id = str(capture.get("id") or f"real-{period}").strip()
-        for key in ("label", "acquired_at", "source", "device_type", "coordinate_system"):
+        for key in (
+            "label",
+            "acquired_at",
+            "source",
+            "device_type",
+            "coordinate_system",
+        ):
             if not str(capture.get(key) or "").strip():
-                issues.append({"field": f"{prefix}.{key}", "message": f"{period} 缺少 {key}"})
+                issues.append(
+                    {"field": f"{prefix}.{key}", "message": f"{period} 缺少 {key}"}
+                )
         if str(capture.get("units") or "").lower() not in ci.METRIC_UNITS:
-            issues.append({"field": f"{prefix}.units", "message": f"{period} 单位必须为米（m）"})
+            issues.append(
+                {"field": f"{prefix}.units", "message": f"{period} 单位必须为米（m）"}
+            )
         independent = bool(capture.get("independent_rescan"))
         if period == "T0" and independent:
-            issues.append({"field": f"{prefix}.independent_rescan", "message": "T0 为基准期，不应标为独立复扫"})
+            issues.append(
+                {
+                    "field": f"{prefix}.independent_rescan",
+                    "message": "T0 为基准期，不应标为独立复扫",
+                }
+            )
         if period in ("T1", "T2") and not independent:
-            issues.append({"field": f"{prefix}.independent_rescan", "message": f"{period} 必须为真实独立复扫（independent_rescan=true）"})
+            issues.append(
+                {
+                    "field": f"{prefix}.independent_rescan",
+                    "message": f"{period} 必须为真实独立复扫（independent_rescan=true）",
+                }
+            )
         acquisition_id = str(capture.get("acquisition_id") or "").strip()
         if not acquisition_id:
-            issues.append({"field": f"{prefix}.acquisition_id", "message": f"{period} 缺少独立采集批次号"})
+            issues.append(
+                {
+                    "field": f"{prefix}.acquisition_id",
+                    "message": f"{period} 缺少独立采集批次号",
+                }
+            )
         elif acquisition_id in acquisitions:
-            issues.append({"field": f"{prefix}.acquisition_id", "message": f"{period} 采集批次号与 {acquisitions[acquisition_id]} 相同，不能作为独立复扫"})
+            issues.append(
+                {
+                    "field": f"{prefix}.acquisition_id",
+                    "message": f"{period} 采集批次号与 {acquisitions[acquisition_id]} 相同，不能作为独立复扫",
+                }
+            )
         else:
             acquisitions[acquisition_id] = period
 
-        cloud_path = _resolve_data_path(capture.get("point_cloud", ""), f"{prefix}.point_cloud", issues)
+        cloud_path = _resolve_data_path(
+            capture.get("point_cloud", ""), f"{prefix}.point_cloud", issues
+        )
         if cloud_path is not None:
             digest = _file_digest(cloud_path)
             if digest in cloud_digests:
@@ -393,18 +548,42 @@ def validate_manifest(manifest: dict) -> tuple[dict, list[dict]]:
             try:
                 points, _ = ci.load_ply(cloud_path)
                 if len(points) == 0:
-                    issues.append({"field": f"{prefix}.point_cloud", "message": f"{period} 点云为空"})
+                    issues.append(
+                        {
+                            "field": f"{prefix}.point_cloud",
+                            "message": f"{period} 点云为空",
+                        }
+                    )
                 elif not np.all(np.isfinite(points)):
-                    issues.append({"field": f"{prefix}.point_cloud", "message": f"{period} 点云包含非有限坐标"})
+                    issues.append(
+                        {
+                            "field": f"{prefix}.point_cloud",
+                            "message": f"{period} 点云包含非有限坐标",
+                        }
+                    )
             except Exception as exc:  # noqa: BLE001 - report exact file error to user
-                issues.append({"field": f"{prefix}.point_cloud", "message": f"{period} 点云读取失败：{exc}"})
+                issues.append(
+                    {
+                        "field": f"{prefix}.point_cloud",
+                        "message": f"{period} 点云读取失败：{exc}",
+                    }
+                )
 
-        photos = capture.get("photos") if isinstance(capture.get("photos"), list) else []
+        photos = (
+            capture.get("photos") if isinstance(capture.get("photos"), list) else []
+        )
         if not photos:
-            issues.append({"field": f"{prefix}.photos", "message": f"{period} 至少需要 1 张现场原图/证据照片"})
+            issues.append(
+                {
+                    "field": f"{prefix}.photos",
+                    "message": f"{period} 至少需要 1 张现场原图/证据照片",
+                }
+            )
         photo_digests: list[str] = []
         for photo_index, photo in enumerate(photos):
-            photo_path = _resolve_data_path(photo, f"{prefix}.photos[{photo_index}]", issues)
+            photo_path = _resolve_data_path(
+                photo, f"{prefix}.photos[{photo_index}]", issues
+            )
             if photo_path is not None:
                 photo_digests.append(_file_digest(photo_path))
         if photo_digests:
@@ -422,7 +601,11 @@ def validate_manifest(manifest: dict) -> tuple[dict, list[dict]]:
         if period in ("T1", "T2") and str(capture.get("acquired_at") or "").strip():
             for other_period in ("T0",):
                 other = by_period.get(other_period)
-                if other and str(other.get("acquired_at") or "").strip() == str(capture.get("acquired_at")).strip():
+                if (
+                    other
+                    and str(other.get("acquired_at") or "").strip()
+                    == str(capture.get("acquired_at")).strip()
+                ):
                     issues.append(
                         {
                             "field": f"{prefix}.acquired_at",
@@ -449,7 +632,8 @@ def validate_manifest(manifest: dict) -> tuple[dict, list[dict]]:
                 "units": str(capture.get("units") or "m"),
                 "camera_poses": capture.get("camera_poses") or [],
                 "occluded_rois": capture.get("occluded_rois") or [],
-                "transform": capture.get("transform") or {"type": "identity", "note": "导入时声明已配准到工位坐标"},
+                "transform": capture.get("transform")
+                or {"type": "identity", "note": "导入时声明已配准到工位坐标"},
                 "measurement": capture.get("measurement"),
                 "note": str(capture.get("note") or ""),
             }
@@ -467,12 +651,31 @@ def validate_manifest(manifest: dict) -> tuple[dict, list[dict]]:
         "registration_reference_rois": reference_rois or [],
         "exclude_rois": exclude_rois or [],
         "default_params": station.get("default_params")
-        or {"voxel_mm": 20.0, "tolerance_mm": 60.0, "min_voxels": 8, "registration_mode": "pre_registered"},
-        "default_baseline_id": str(next((c["id"] for c in capture_entries if c["period"] == "T0"), "real-T0-baseline")),
-        "default_rescan_id": str(next((c["id"] for c in capture_entries if c["period"] == "T1"), "real-T1-static")),
+        or {
+            "voxel_mm": 20.0,
+            "tolerance_mm": 60.0,
+            "min_voxels": 8,
+            "registration_mode": "pre_registered",
+        },
+        "default_baseline_id": str(
+            next(
+                (c["id"] for c in capture_entries if c["period"] == "T0"),
+                "real-T0-baseline",
+            )
+        ),
+        "default_rescan_id": str(
+            next(
+                (c["id"] for c in capture_entries if c["period"] == "T1"),
+                "real-T1-static",
+            )
+        ),
         "demo_rescan_ids": {
-            "static": str(next((c["id"] for c in capture_entries if c["period"] == "T1"), "")),
-            "change": str(next((c["id"] for c in capture_entries if c["period"] == "T2"), "")),
+            "static": str(
+                next((c["id"] for c in capture_entries if c["period"] == "T1"), "")
+            ),
+            "change": str(
+                next((c["id"] for c in capture_entries if c["period"] == "T2"), "")
+            ),
         },
         "truth": None,
         "data_dir": STATION_DIR_REL,
@@ -504,7 +707,9 @@ def import_manifest(manifest_path: Path, *, dry_run: bool = False) -> dict:
     registry = ci.load_registry()
     station_entry = validated["station"]
     station_id = station_entry["id"]
-    registry["stations"] = [item for item in registry["stations"] if item.get("id") != station_id]
+    registry["stations"] = [
+        item for item in registry["stations"] if item.get("id") != station_id
+    ]
     registry["stations"].append(station_entry)
     # Replace existing captures of this imported station with the manifest captures.
     manifest_ids = {item["id"] for item in validated["captures"]}
@@ -519,7 +724,13 @@ def import_manifest(manifest_path: Path, *, dry_run: bool = False) -> dict:
         try:
             registered.append(ci.register_capture(entry))
         except ci.ChangeValidationError as exc:
-            print(json.dumps({"ok": False, "stage": exc.stage, "issues": exc.issues}, ensure_ascii=False, indent=2))
+            print(
+                json.dumps(
+                    {"ok": False, "stage": exc.stage, "issues": exc.issues},
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
             raise SystemExit(2)
     return {
         "ok": True,
@@ -531,10 +742,18 @@ def import_manifest(manifest_path: Path, *, dry_run: bool = False) -> dict:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Prepare/import a real three-period change-inspection station")
-    parser.add_argument("--prepare", action="store_true", help="创建待补采真实工位目录模板并登记工位")
-    parser.add_argument("--manifest", type=str, default="", help="填写完成的三期采集清单 JSON")
-    parser.add_argument("--dry-run", action="store_true", help="仅校验清单，不写入注册表")
+    parser = argparse.ArgumentParser(
+        description="Prepare/import a real three-period change-inspection station"
+    )
+    parser.add_argument(
+        "--prepare", action="store_true", help="创建待补采真实工位目录模板并登记工位"
+    )
+    parser.add_argument(
+        "--manifest", type=str, default="", help="填写完成的三期采集清单 JSON"
+    )
+    parser.add_argument(
+        "--dry-run", action="store_true", help="仅校验清单，不写入注册表"
+    )
     args = parser.parse_args()
     if args.manifest:
         result = import_manifest(Path(args.manifest), dry_run=args.dry_run)

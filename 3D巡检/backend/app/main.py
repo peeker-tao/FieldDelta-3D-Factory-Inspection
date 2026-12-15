@@ -16,12 +16,13 @@ from typing import Any
 
 import cv2
 import numpy as np
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import change_inspection
+from . import occupancy_inspection
 from . import gear_monitor
 from .metric_localization import (
     DEFAULT_THRESHOLDS,
@@ -100,8 +101,23 @@ def initialize_db() -> None:
                 changes_ply_path TEXT, preview_path TEXT,
                 event_record_ids TEXT NOT NULL DEFAULT '[]', pairs TEXT NOT NULL DEFAULT '[]',
                 client_request_id TEXT, created_at TEXT NOT NULL, completed_at TEXT,
-                synthetic INTEGER NOT NULL DEFAULT 0
+                synthetic INTEGER NOT NULL DEFAULT 0,
+                occupancy_mode INTEGER NOT NULL DEFAULT 0, baseline_version TEXT,
+                threshold_version TEXT, occupancy_status TEXT, occupancy_meta TEXT
             )""")
+        for column, ddl in (
+            ("occupancy_mode", "occupancy_mode INTEGER NOT NULL DEFAULT 0"),
+            ("baseline_version", "baseline_version TEXT"),
+            ("threshold_version", "threshold_version TEXT"),
+            ("occupancy_status", "occupancy_status TEXT"),
+            ("occupancy_meta", "occupancy_meta TEXT"),
+        ):
+            existing_columns = {
+                row[1]
+                for row in conn.execute("PRAGMA table_info(change_runs)").fetchall()
+            }
+            if column not in existing_columns:
+                conn.execute(f"ALTER TABLE change_runs ADD COLUMN {ddl}")
         conn.execute("""CREATE TABLE IF NOT EXISTS change_regions (
                 id TEXT PRIMARY KEY, run_id TEXT NOT NULL, kind TEXT NOT NULL,
                 label TEXT NOT NULL, center_x REAL, center_y REAL, center_z REAL,
@@ -241,10 +257,36 @@ class ChangeRunRequest(BaseModel):
     visibility_check: bool | None = None
     label: str | None = None
     client_request_id: str | None = None
+    occupancy_mode: bool = False
+    occupancy_snapshot: dict[str, Any] | None = None
+    occupancy_meta: dict[str, Any] | None = None
 
 
 class ChangeRegionReviewRequest(BaseModel):
-    review_status: str = Field(pattern="^(待复核|确认变化|判为误报)$")
+    review_status: str = Field(pattern="^(待复核|确认占用|判为误报|需补拍|确认变化)$")
+
+
+class OccupancyInspectRequest(BaseModel):
+    station_id: str
+    rescan_capture_id: str
+    client_request_id: str | None = None
+    label: str | None = None
+    note: str | None = None
+    voxel_mm: float | None = None
+    tolerance_mm: float | None = None
+    min_voxels: int | None = None
+    registration_mode: str | None = None
+    max_registration_p90_m: float | None = None
+    visibility_check: bool | None = None
+
+
+class OccupancyBaselineRequest(BaseModel):
+    capture_id: str
+    label: str | None = None
+    note: str | None = None
+    confirm: bool = False
+    activate: bool = True
+    confirmed_by: str | None = None
 
 
 class ChangeMovePairRequest(BaseModel):
@@ -262,6 +304,8 @@ class ChangeCaptureCreate(BaseModel):
     source: str | None = None
     dataset: str | None = None
     device_type: str | None = None
+    route: str | None = None
+    standpoint: str | None = None
     independent_rescan: bool = False
     acquisition_id: str | None = None
     same_period_group: str | None = None
@@ -2854,7 +2898,9 @@ def gear_run_detail(run_id: str) -> dict[str, Any]:
 # Two-period point cloud change inspection
 
 
-def _change_progress(stage: str, percent: int, message: str, *, failed: bool = False) -> str:
+def _change_progress(
+    stage: str, percent: int, message: str, *, failed: bool = False
+) -> str:
     return json.dumps(
         {
             "stage": stage,
@@ -2874,7 +2920,11 @@ def _change_dedupe_key(payload: dict[str, Any], config: dict[str, Any]) -> str:
         try:
             path = (ROOT / str(relative)).resolve()
             stat = path.stat()
-            return {"path": path.relative_to(ROOT.resolve()).as_posix(), "size": stat.st_size, "mtime": int(stat.st_mtime)}
+            return {
+                "path": path.relative_to(ROOT.resolve()).as_posix(),
+                "size": stat.st_size,
+                "mtime": int(stat.st_mtime),
+            }
         except (OSError, ValueError):
             return {"path": str(relative)}
 
@@ -2894,9 +2944,13 @@ def _change_dedupe_key(payload: dict[str, Any], config: dict[str, Any]) -> str:
         "occluded_rois": config["occluded_rois"],
         "baseline_transform": config["baseline_transform"],
         "rescan_transform": config["rescan_transform"],
+        "occupancy_mode": bool(payload.get("occupancy_mode")),
+        "occupancy_snapshot": payload.get("occupancy_snapshot"),
     }
     return hashlib.sha1(
-        json.dumps(canonical, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
+        json.dumps(canonical, sort_keys=True, ensure_ascii=False, default=str).encode(
+            "utf-8"
+        )
     ).hexdigest()
 
 
@@ -2920,8 +2974,31 @@ def _change_region_public(row: sqlite3.Row) -> dict[str, Any]:
 
     def triple(prefix: str) -> list[float] | None:
         values = [data.get(f"{prefix}_{axis}") for axis in ("x", "y", "z")]
-        return [float(value) for value in values] if all(value is not None for value in values) else None
+        return (
+            [float(value) for value in values]
+            if all(value is not None for value in values)
+            else None
+        )
 
+    sightline = None
+    in_inspection_zone = None
+    zone_scope = None
+    occupancy_candidate = None
+    recommended_review = None
+    if isinstance(visibility, dict):
+        sightline = visibility.get("sightline")
+        in_inspection_zone = visibility.get("in_inspection_zone")
+        zone_scope = visibility.get("zone_scope")
+        occupancy_candidate = visibility.get("occupancy_candidate")
+        recommended_review = visibility.get("recommended_review") or (
+            "需补拍"
+            if isinstance(sightline, dict)
+            and (
+                sightline.get("status") in ("foreground_occluded", "insufficient")
+                or sightline.get("partially_occluded")
+            )
+            else None
+        )
     return {
         "id": data["id"],
         "region_id": data["id"],
@@ -2937,6 +3014,11 @@ def _change_region_public(row: sqlite3.Row) -> dict[str, Any]:
         "pending_review": bool(data.get("pending_review")),
         "pending_reason": data.get("pending_reason"),
         "visibility": visibility,
+        "sightline": sightline,
+        "in_inspection_zone": in_inspection_zone,
+        "zone_scope": zone_scope,
+        "occupancy_candidate": occupancy_candidate,
+        "recommended_review": recommended_review,
         "evidence": evidence,
         "record_id": data.get("record_id"),
         "note": data.get("note"),
@@ -2969,13 +3051,18 @@ def _enrich_change_report(run_id: str, report: dict[str, Any]) -> dict[str, Any]
     try:
         station_raw = change_inspection.get_station(str(row["station_id"]))
         station_public = change_inspection._station_public(station_raw)
+        station_public["occupancy"] = occupancy_inspection.station_occupancy_public(
+            station_raw
+        )
     except change_inspection.ChangeValidationError:
         station_public = None
     baseline_public = _change_capture_public(row["baseline_capture_id"])
     rescan_public = _change_capture_public(row["rescan_capture_id"])
     comparison = change_inspection.comparison_classification(
-        baseline_public or {"id": row["baseline_capture_id"], "station_id": row["station_id"]},
-        rescan_public or {"id": row["rescan_capture_id"], "station_id": row["station_id"]},
+        baseline_public
+        or {"id": row["baseline_capture_id"], "station_id": row["station_id"]},
+        rescan_public
+        or {"id": row["rescan_capture_id"], "station_id": row["station_id"]},
         station_public,
     )
     try:
@@ -2997,11 +3084,31 @@ def _enrich_change_report(run_id: str, report: dict[str, Any]) -> dict[str, Any]
     report["independent_rescan"] = bool(comparison.get("independent_rescan"))
     report["applied_params"] = params
     report["station_formal_params"] = (station_public or {}).get("formal_params")
-    report["threshold_calibration"] = (station_public or {}).get("threshold_calibration")
+    report["threshold_calibration"] = (station_public or {}).get(
+        "threshold_calibration"
+    )
     report["synthetic"] = bool(comparison.get("is_synthetic"))
+    report["occupancy_mode"] = (
+        bool(row["occupancy_mode"]) if "occupancy_mode" in row.keys() else False
+    )
+    report["occupancy_status"] = (
+        row["occupancy_status"] if "occupancy_status" in row.keys() else None
+    )
+    report["baseline_version"] = (
+        row["baseline_version"] if "baseline_version" in row.keys() else None
+    )
+    report["threshold_version"] = (
+        row["threshold_version"] if "threshold_version" in row.keys() else None
+    )
+    if report["occupancy_mode"]:
+        report["occupancy"] = _occupancy_detail_from_row(row, summary)
 
-    def enrich_capture(target_key: str, public: dict[str, Any] | None, fallback_id: str) -> None:
-        existing = report.get(target_key) if isinstance(report.get(target_key), dict) else {}
+    def enrich_capture(
+        target_key: str, public: dict[str, Any] | None, fallback_id: str
+    ) -> None:
+        existing = (
+            report.get(target_key) if isinstance(report.get(target_key), dict) else {}
+        )
         source = public or {}
         existing.update(
             {
@@ -3032,7 +3139,48 @@ def _enrich_change_report(run_id: str, report: dict[str, Any]) -> dict[str, Any]
     return report
 
 
-def _change_run_detail(run_id: str, *, idempotent_replay: bool = False) -> dict[str, Any]:
+def _occupancy_detail_from_row(
+    row: sqlite3.Row, summary: dict[str, Any]
+) -> dict[str, Any] | None:
+    if not ("occupancy_mode" in row.keys() and row["occupancy_mode"]):
+        return None
+    raw = row["occupancy_meta"] if "occupancy_meta" in row.keys() else None
+    try:
+        meta = json.loads(raw) if raw else {}
+    except ValueError:
+        meta = {}
+    if not isinstance(meta, dict):
+        meta = {}
+    status = (
+        (row["occupancy_status"] if "occupancy_status" in row.keys() else None)
+        or summary.get("occupancy_status")
+        or meta.get("status")
+    )
+    detail = dict(meta)
+    detail["status"] = status
+    detail["status_label"] = status
+    detail.setdefault(
+        "occupancy_candidate_count", summary.get("occupancy_candidate_count")
+    )
+    detail.setdefault("outside_change_count", summary.get("outside_change_count"))
+    detail.setdefault("visible_candidate_count", summary.get("visible_candidate_count"))
+    detail.setdefault("unobserved_ratio", summary.get("unobserved_ratio"))
+    detail.setdefault("need_rescan", summary.get("need_rescan"))
+    detail.setdefault("need_retake", summary.get("need_retake"))
+    detail.setdefault(
+        "baseline_version_id",
+        summary.get("baseline_version") or detail.get("baseline_version"),
+    )
+    detail.setdefault(
+        "threshold_version",
+        summary.get("threshold_version") or detail.get("threshold_version"),
+    )
+    return detail
+
+
+def _change_run_detail(
+    run_id: str, *, idempotent_replay: bool = False
+) -> dict[str, Any]:
     with db() as conn:
         row = conn.execute("SELECT * FROM change_runs WHERE id=?", (run_id,)).fetchone()
         if row is None:
@@ -3088,6 +3236,9 @@ def _change_run_detail(run_id: str, *, idempotent_replay: bool = False) -> dict[
     try:
         station_raw = change_inspection.get_station(str(row["station_id"]))
         station_public = change_inspection._station_public(station_raw)
+        station_public["occupancy"] = occupancy_inspection.station_occupancy_public(
+            station_raw
+        )
     except change_inspection.ChangeValidationError:
         station_public = None
 
@@ -3120,13 +3271,21 @@ def _change_run_detail(run_id: str, *, idempotent_replay: bool = False) -> dict[
     baseline_public = capture_public(row["baseline_capture_id"])
     rescan_public = capture_public(row["rescan_capture_id"])
     comparison = change_inspection.comparison_classification(
-        baseline_public or {"id": row["baseline_capture_id"], "station_id": row["station_id"]},
-        rescan_public or {"id": row["rescan_capture_id"], "station_id": row["station_id"]},
+        baseline_public
+        or {"id": row["baseline_capture_id"], "station_id": row["station_id"]},
+        rescan_public
+        or {"id": row["rescan_capture_id"], "station_id": row["station_id"]},
         station_public,
     )
     if summary.get("comparison_kind") and summary.get("comparison_label"):
         comparison["kind"] = summary["comparison_kind"]
         comparison["label"] = summary["comparison_label"]
+    occupancy_mode = (
+        bool(row["occupancy_mode"]) if "occupancy_mode" in row.keys() else False
+    )
+    occupancy_detail = (
+        _occupancy_detail_from_row(row, summary) if occupancy_mode else None
+    )
     detail = {
         "id": row["id"],
         "run_id": row["id"],
@@ -3140,14 +3299,34 @@ def _change_run_detail(run_id: str, *, idempotent_replay: bool = False) -> dict[
         "comparison_kind": comparison.get("kind"),
         "comparison_label": comparison.get("label"),
         "independent_rescan": bool(comparison.get("independent_rescan")),
+        "occupancy_mode": occupancy_mode,
+        "occupancy": occupancy_detail,
+        "occupancy_status": (
+            row["occupancy_status"] if "occupancy_status" in row.keys() else None
+        )
+        or summary.get("occupancy_status"),
+        "baseline_version": (
+            row["baseline_version"] if "baseline_version" in row.keys() else None
+        )
+        or summary.get("baseline_version"),
+        "threshold_version": (
+            row["threshold_version"] if "threshold_version" in row.keys() else None
+        )
+        or summary.get("threshold_version"),
         "station_formal_params": (station_public or {}).get("formal_params"),
         "threshold_calibration": (station_public or {}).get("threshold_calibration"),
         "label": row["label"],
         "params": params,
         "common_roi": json.loads(row["common_roi"] or "[]") or [],
-        "reference_rois": json.loads(row["reference_rois"] or "[]") if row["reference_rois"] else [],
-        "exclude_rois": json.loads(row["exclude_rois"] or "[]") if row["exclude_rois"] else [],
-        "occluded_rois": json.loads(row["occluded_rois"] or "[]") if row["occluded_rois"] else [],
+        "reference_rois": (
+            json.loads(row["reference_rois"] or "[]") if row["reference_rois"] else []
+        ),
+        "exclude_rois": (
+            json.loads(row["exclude_rois"] or "[]") if row["exclude_rois"] else []
+        ),
+        "occluded_rois": (
+            json.loads(row["occluded_rois"] or "[]") if row["occluded_rois"] else []
+        ),
         "registration": registration,
         "status": row["status"],
         "progress": progress,
@@ -3155,13 +3334,23 @@ def _change_run_detail(run_id: str, *, idempotent_replay: bool = False) -> dict[
         "summary": summary,
         "regions": regions,
         "added_candidates": [region for region in regions if region["kind"] == "added"],
-        "removed_candidates": [region for region in regions if region["kind"] == "removed"],
+        "removed_candidates": [
+            region for region in regions if region["kind"] == "removed"
+        ],
         "pairs": pairs,
         "record_ids": record_ids,
         "report_path": row["report_path"],
-        "report_url": f"/api/changes/runs/{row['id']}/report" if row["report_path"] else None,
-        "changes_ply_url": f"/api/changes/runs/{row['id']}/changes.ply" if row["changes_ply_path"] else None,
-        "preview_url": f"/api/changes/runs/{row['id']}/preview" if row["preview_path"] else None,
+        "report_url": (
+            f"/api/changes/runs/{row['id']}/report" if row["report_path"] else None
+        ),
+        "changes_ply_url": (
+            f"/api/changes/runs/{row['id']}/changes.ply"
+            if row["changes_ply_path"]
+            else None
+        ),
+        "preview_url": (
+            f"/api/changes/runs/{row['id']}/preview" if row["preview_path"] else None
+        ),
         "synthetic": bool(row["synthetic"]),
         "created_at": row["created_at"],
         "completed_at": row["completed_at"],
@@ -3199,6 +3388,23 @@ def _change_run_row_summary(row: sqlite3.Row) -> dict[str, Any]:
         "comparison_kind": summary.get("comparison_kind"),
         "comparison_label": summary.get("comparison_label"),
         "independent_rescan": summary.get("independent_rescan"),
+        "occupancy_mode": (
+            bool(row["occupancy_mode"]) if "occupancy_mode" in row.keys() else False
+        ),
+        "occupancy_status": (
+            row["occupancy_status"] if "occupancy_status" in row.keys() else None
+        )
+        or summary.get("occupancy_status"),
+        "baseline_version": (
+            row["baseline_version"] if "baseline_version" in row.keys() else None
+        )
+        or summary.get("baseline_version"),
+        "threshold_version": (
+            row["threshold_version"] if "threshold_version" in row.keys() else None
+        )
+        or summary.get("threshold_version"),
+        "occupancy_candidate_count": summary.get("occupancy_candidate_count"),
+        "unobserved_ratio": summary.get("unobserved_ratio"),
         "summary": summary,
         "progress": progress,
         "error_message": (error or {}).get("message") if error else None,
@@ -3231,18 +3437,26 @@ def _sync_change_report(run_id: str) -> None:
                 entry["review_status"] = source["review_status"]
                 entry["pending_review"] = bool(source["pending_review"])
                 entry["pending_reason"] = source["pending_reason"]
-                entry["visibility"] = json.loads(source["visibility"]) if source["visibility"] else None
+                entry["visibility"] = (
+                    json.loads(source["visibility"]) if source["visibility"] else None
+                )
     report["pairs"] = pairs
     report = _enrich_change_report(run_id, report)
-    report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    report_path.write_text(
+        json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
 
 
-def _persist_change_run(run_id: str, payload: dict[str, Any], result: dict[str, Any]) -> None:
+def _persist_change_run(
+    run_id: str, payload: dict[str, Any], result: dict[str, Any]
+) -> None:
     station = result.get("station") or {}
     baseline = result.get("baseline_capture") or {}
     rescan = result.get("rescan_capture") or {}
     registration = result.get("registration") or {}
     comparison = result.get("comparison") or {}
+    occupancy = result.get("occupancy") or None
+    is_occupancy = bool(occupancy)
     completed_at = datetime.now(timezone.utc).isoformat()
     record_ids: list[str] = []
     region_rows: list[tuple[Any, ...]] = []
@@ -3250,7 +3464,9 @@ def _persist_change_run(run_id: str, payload: dict[str, Any], result: dict[str, 
         record_id = uuid.uuid4().hex
         record_ids.append(record_id)
         evidence = region.get("evidence") or {}
-        composite_path = evidence.get("overlay_image") or evidence.get("rescan_image") or ""
+        composite_path = (
+            evidence.get("overlay_image") or evidence.get("rescan_image") or ""
+        )
         captures_summary = {
             "baseline": {
                 "id": baseline.get("id"),
@@ -3307,6 +3523,11 @@ def _persist_change_run(run_id: str, payload: dict[str, Any], result: dict[str, 
             "independent_rescan": comparison.get("independent_rescan"),
             "station_id": station.get("id"),
             "station_name": station.get("name"),
+            "sightline": region.get("sightline"),
+            "in_inspection_zone": region.get("in_inspection_zone"),
+            "zone_scope": region.get("zone_scope"),
+            "occupancy_candidate": region.get("occupancy_candidate"),
+            "recommended_review": region.get("recommended_review"),
             "registration_summary": {
                 "mode": registration.get("mode"),
                 "quality": registration.get("quality"),
@@ -3317,10 +3538,45 @@ def _persist_change_run(run_id: str, payload: dict[str, Any], result: dict[str, 
             "synthetic": result.get("synthetic"),
             "source_note": "数据来源、采集时间、工位编号与是否独立复扫均随采集清单保存；未提供独立测量时不报告位置误差。",
         }
+        in_zone = region.get("in_inspection_zone")
+        occupancy_candidate = bool(region.get("occupancy_candidate"))
+        if is_occupancy:
+            if occupancy_candidate:
+                anomaly_type = "检修区占用候选"
+            elif in_zone is False:
+                anomaly_type = "检修区外变化"
+            elif region.get("kind") == "removed":
+                anomaly_type = "检修区移除变化"
+            else:
+                anomaly_type = "检修区变化候选"
+        else:
+            anomaly_type = "两期变化候选"
+        occupancy_record = None
+        if is_occupancy:
+            occupancy_record = {
+                "run_id": run_id,
+                "region_id": region["id"],
+                "overall_status": occupancy.get("status"),
+                "in_inspection_zone": in_zone,
+                "zone_scope": region.get("zone_scope"),
+                "occupancy_candidate": occupancy_candidate,
+                "sightline": region.get("sightline"),
+                "recommended_review": region.get("recommended_review"),
+                "baseline_version": occupancy.get("baseline_version_id"),
+                "threshold_version": occupancy.get("threshold_version"),
+                "inspection_zone": occupancy.get("inspection_zone"),
+                "unobserved_areas": occupancy.get("unobserved_areas"),
+                "review_status": region["review_status"],
+                "reasons": occupancy.get("reasons"),
+                "rescan_acquired_at": occupancy.get("rescan_acquired_at"),
+                "rescan_device_type": occupancy.get("rescan_device_type"),
+                "rescan_source": occupancy.get("rescan_source"),
+                "acquisition_route_label": occupancy.get("acquisition_route_label"),
+            }
         record = {
             "id": record_id,
             "device_id": region["id"],
-            "anomaly_type": "两期变化候选",
+            "anomaly_type": anomaly_type,
             "captured_at": completed_at,
             "evidence_path": composite_path,
             "status": region["label"],
@@ -3330,16 +3586,16 @@ def _persist_change_run(run_id: str, payload: dict[str, Any], result: dict[str, 
             "review_status": "待复核",
             "source": station.get("source")
             or (
-                "人为构造测试数据（非实测复扫）"
+                "合成测试数据（非实测复扫）"
                 if result.get("synthetic")
-                else "两期点云变化巡检"
+                else "检修区占用巡检"
             ),
             "angle": None,
             "temperature": None,
             "reference_temperature": None,
             "delta": None,
             "details": {
-                "layer": "change",
+                "layer": "occupancy" if is_occupancy else "change",
                 "scene_id": station.get("id"),
                 "station_id": station.get("id"),
                 "station_name": station.get("name"),
@@ -3351,6 +3607,8 @@ def _persist_change_run(run_id: str, payload: dict[str, Any], result: dict[str, 
                 "comparison_kind": comparison.get("kind"),
                 "comparison_label": comparison.get("label"),
                 "independent_rescan": comparison.get("independent_rescan"),
+                "occupancy": occupancy_record,
+                "occupancy_status": occupancy.get("status") if occupancy else None,
                 "change": change_payload,
                 "synthetic": result.get("synthetic"),
             },
@@ -3386,6 +3644,21 @@ def _persist_change_run(run_id: str, payload: dict[str, Any], result: dict[str, 
         )
     summary = dict(result.get("summary") or {})
     summary["record_ids"] = record_ids
+    if is_occupancy:
+        summary.update(
+            {
+                "occupancy_mode": True,
+                "occupancy_status": occupancy.get("status"),
+                "occupancy_candidate_count": occupancy.get("occupancy_candidate_count"),
+                "outside_change_count": occupancy.get("outside_change_count"),
+                "visible_candidate_count": occupancy.get("visible_candidate_count"),
+                "unobserved_ratio": occupancy.get("unobserved_ratio"),
+                "need_rescan": occupancy.get("need_rescan"),
+                "need_retake": occupancy.get("need_retake"),
+                "baseline_version": occupancy.get("baseline_version_id"),
+                "threshold_version": occupancy.get("threshold_version"),
+            }
+        )
     with db() as conn:
         conn.execute("DELETE FROM change_regions WHERE run_id=?", (run_id,))
         conn.executemany(
@@ -3400,10 +3673,20 @@ def _persist_change_run(run_id: str, payload: dict[str, Any], result: dict[str, 
         conn.execute(
             """UPDATE change_runs SET status='completed', progress=?, summary=?,
                registration=?, report_path=?, changes_ply_path=?, preview_path=?,
-               event_record_ids=?, completed_at=?, synthetic=?, error=NULL
+               event_record_ids=?, completed_at=?, synthetic=?, error=NULL,
+               occupancy_mode=?, baseline_version=?, threshold_version=?,
+               occupancy_status=?, occupancy_meta=?
                WHERE id=?""",
             (
-                _change_progress("完成", 100, "比对完成，候选区域与证据已保存"),
+                _change_progress(
+                    "完成",
+                    100,
+                    (
+                        "占用巡检完成，候选区域与证据已保存"
+                        if is_occupancy
+                        else "比对完成，候选区域与证据已保存"
+                    ),
+                ),
                 json.dumps(summary, ensure_ascii=False),
                 json.dumps(registration, ensure_ascii=False),
                 result.get("report_path"),
@@ -3412,6 +3695,11 @@ def _persist_change_run(run_id: str, payload: dict[str, Any], result: dict[str, 
                 json.dumps(record_ids),
                 completed_at,
                 1 if result.get("synthetic") else 0,
+                1 if is_occupancy else 0,
+                occupancy.get("baseline_version_id") if occupancy else None,
+                occupancy.get("threshold_version") if occupancy else None,
+                occupancy.get("status") if occupancy else None,
+                json.dumps(occupancy, ensure_ascii=False) if occupancy else None,
                 run_id,
             ),
         )
@@ -3435,12 +3723,44 @@ def _execute_change_run(run_id: str, payload: dict[str, Any]) -> None:
         _persist_change_run(run_id, payload, result)
     except change_inspection.ChangeValidationError as exc:
         error = exc.payload()
+        occupancy_failed = bool(payload.get("occupancy_mode"))
+        if occupancy_failed:
+            error["need_rescan"] = True
+            error["occupancy_status"] = (
+                occupancy_inspection.OCCUPANCY_STATUS_REGISTRATION_FAILED
+            )
         with db() as conn:
             conn.execute(
-                "UPDATE change_runs SET status='failed', error=?, progress=? WHERE id=?",
+                "UPDATE change_runs SET status='failed', error=?, progress=?, occupancy_status=?, occupancy_meta=? WHERE id=?",
                 (
                     json.dumps(error, ensure_ascii=False),
-                    _change_progress(error["stage"], 100, error["message"], failed=True),
+                    _change_progress(
+                        error["stage"], 100, error["message"], failed=True
+                    ),
+                    (
+                        occupancy_inspection.OCCUPANCY_STATUS_REGISTRATION_FAILED
+                        if occupancy_failed
+                        else None
+                    ),
+                    (
+                        json.dumps(
+                            {
+                                **(payload.get("occupancy_meta") or {}),
+                                "status": occupancy_inspection.OCCUPANCY_STATUS_REGISTRATION_FAILED,
+                                "need_rescan": True,
+                                "reasons": [error.get("message")]
+                                + [
+                                    item.get("message")
+                                    for item in error.get("issues", [])
+                                    if item.get("message")
+                                    and item.get("message") != error.get("message")
+                                ],
+                            },
+                            ensure_ascii=False,
+                        )
+                        if occupancy_failed
+                        else None
+                    ),
                     run_id,
                 ),
             )
@@ -3474,7 +3794,8 @@ def _reset_failed_change_run(run_id: str) -> None:
         conn.execute(
             """UPDATE change_runs SET status='queued', progress=?, error=NULL,
                summary='{}', registration=NULL, report_path=NULL, changes_ply_path=NULL,
-               preview_path=NULL, event_record_ids='[]', pairs='[]', completed_at=NULL
+               preview_path=NULL, event_record_ids='[]', pairs='[]', completed_at=NULL,
+               occupancy_status='queued'
                WHERE id=?""",
             (_change_progress("准备中", 0, "重新开始比对"), run_id),
         )
@@ -3482,7 +3803,14 @@ def _reset_failed_change_run(run_id: str) -> None:
 
 @app.get("/api/changes/catalog")
 def changes_catalog() -> dict[str, Any]:
-    return change_inspection.catalog()
+    catalog = change_inspection.catalog()
+    for station in catalog.get("stations", []):
+        try:
+            raw = change_inspection.get_station(str(station.get("id")))
+            station["occupancy"] = occupancy_inspection.station_occupancy_public(raw)
+        except change_inspection.ChangeValidationError:
+            station["occupancy"] = None
+    return catalog
 
 
 @app.post("/api/changes/precheck")
@@ -3507,17 +3835,27 @@ def changes_save_thresholds(
             "SELECT * FROM change_runs WHERE id=?", (request.source_run_id,)
         ).fetchone()
     if row is None:
-        raise HTTPException(status_code=404, detail=f"比对运行不存在：{request.source_run_id}")
+        raise HTTPException(
+            status_code=404, detail=f"比对运行不存在：{request.source_run_id}"
+        )
     if row["station_id"] != station_id:
-        raise HTTPException(status_code=422, detail="来源运行不属于所选工位，无法保存正式阈值")
+        raise HTTPException(
+            status_code=422, detail="来源运行不属于所选工位，无法保存正式阈值"
+        )
     if row["status"] != "completed":
-        raise HTTPException(status_code=422, detail="只有已完成的比对运行可以保存为正式阈值")
+        raise HTTPException(
+            status_code=422, detail="只有已完成的比对运行可以保存为正式阈值"
+        )
     try:
         params = json.loads(row["params"] or "{}")
         registration = json.loads(row["registration"]) if row["registration"] else {}
         summary = json.loads(row["summary"] or "{}")
-        reference_rois = json.loads(row["reference_rois"] or "[]") if row["reference_rois"] else []
-        exclude_rois = json.loads(row["exclude_rois"] or "[]") if row["exclude_rois"] else []
+        reference_rois = (
+            json.loads(row["reference_rois"] or "[]") if row["reference_rois"] else []
+        )
+        exclude_rois = (
+            json.loads(row["exclude_rois"] or "[]") if row["exclude_rois"] else []
+        )
         saved = change_inspection.save_threshold_calibration(
             station_id,
             source_run_id=row["id"],
@@ -3546,6 +3884,8 @@ async def changes_upload_capture(
     source: str = Form(""),
     dataset: str = Form(""),
     device_type: str = Form(""),
+    route: str = Form(""),
+    standpoint: str = Form(""),
     independent_rescan: bool = Form(False),
     acquisition_id: str = Form(""),
     same_period_group: str = Form(""),
@@ -3558,15 +3898,21 @@ async def changes_upload_capture(
     occluded_rois: str = Form("[]"),
     transform: str = Form(""),
     measurement: str = Form(""),
+    allow_non_metric: bool = Form(False),
     note: str = Form(""),
 ) -> dict[str, Any]:
     filename = str(file.filename or "").lower()
     if not filename.endswith(".ply"):
-        raise HTTPException(status_code=422, detail="首版仅支持导入 PLY 点云文件（.ply）")
+        raise HTTPException(
+            status_code=422, detail="首版仅支持导入 PLY 点云文件（.ply）"
+        )
     new_id = capture_id.strip() or (
         f"upload-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:6]}"
     )
-    safe_id = "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in new_id).strip("-") or new_id
+    safe_id = (
+        "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in new_id).strip("-")
+        or new_id
+    )
     change_inspection.ensure_dirs()
     target = change_inspection.UPLOADS_DIR / f"{safe_id}.ply"
     total = 0
@@ -3588,7 +3934,9 @@ async def changes_upload_capture(
         parsed_transform = json.loads(transform) if transform.strip() else None
         parsed_measurement = json.loads(measurement) if measurement.strip() else None
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=f"表单 JSON 字段无效：{exc}") from exc
+        raise HTTPException(
+            status_code=422, detail=f"表单 JSON 字段无效：{exc}"
+        ) from exc
 
     def as_list(value: Any) -> list[Any]:
         if isinstance(value, list):
@@ -3619,9 +3967,13 @@ async def changes_upload_capture(
                     if total_photo > 60 * 1024 * 1024:
                         output.close()
                         photo_path.unlink(missing_ok=True)
-                        raise HTTPException(status_code=413, detail="单张照片超过 60 MB 上限")
+                        raise HTTPException(
+                            status_code=413, detail="单张照片超过 60 MB 上限"
+                        )
                     output.write(chunk)
-            saved_photos.append(photo_path.resolve().relative_to(ROOT.resolve()).as_posix())
+            saved_photos.append(
+                photo_path.resolve().relative_to(ROOT.resolve()).as_posix()
+            )
 
     entry = {
         "station_id": station_id,
@@ -3631,6 +3983,8 @@ async def changes_upload_capture(
         "source": source or "本地导入已配准米制 PLY（来源待补充）",
         "dataset": dataset or "CHANGE-IMPORTED",
         "device_type": device_type or "未注明",
+        "route": route or None,
+        "standpoint": standpoint or None,
         "independent_rescan": bool(independent_rescan),
         "acquisition_id": acquisition_id or None,
         "same_period_group": same_period_group or None,
@@ -3639,11 +3993,13 @@ async def changes_upload_capture(
         "photos": saved_photos,
         "coordinate_system": coordinate_system,
         "units": units,
+        "allow_non_metric_evidence": bool(allow_non_metric),
         "camera_poses": as_list(parsed_cameras),
         "occluded_rois": as_list(parsed_occluded),
         "transform": parsed_transform,
         "measurement": parsed_measurement,
-        "note": note or "用户导入的已配准米制 PLY；原始文件保留在 data/changes/uploads。",
+        "note": note
+        or "用户导入的已配准米制 PLY；原始文件保留在 data/changes/uploads。",
     }
     try:
         capture = change_inspection.register_capture(entry)
@@ -3706,14 +4062,21 @@ def changes_start_run(request: ChangeRunRequest) -> dict[str, Any]:
     else:
         run_id = change_inspection.next_run_id()
         created_at = datetime.now(timezone.utc).isoformat()
+        occupancy_meta = (
+            payload.get("occupancy_meta")
+            if isinstance(payload.get("occupancy_meta"), dict)
+            else None
+        )
+        occupancy_mode = bool(payload.get("occupancy_mode"))
         with db() as conn:
             conn.execute(
                 """INSERT INTO change_runs
                 (id, dedupe_key, station_id, baseline_capture_id, rescan_capture_id,
                  label, params, common_roi, baseline_transform, rescan_transform,
                  reference_rois, exclude_rois, occluded_rois, status, progress,
-                 summary, pairs, event_record_ids, client_request_id, created_at, synthetic)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                 summary, pairs, event_record_ids, client_request_id, created_at, synthetic,
+                 occupancy_mode, baseline_version, threshold_version, occupancy_status, occupancy_meta)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     run_id,
                     dedupe_key,
@@ -3723,8 +4086,14 @@ def changes_start_run(request: ChangeRunRequest) -> dict[str, Any]:
                     config["label"],
                     json.dumps(config["params"], ensure_ascii=False),
                     json.dumps(config["common_roi"], ensure_ascii=False),
-                    json.dumps(config["baseline_transform"] or {"type": "identity"}, ensure_ascii=False),
-                    json.dumps(config["rescan_transform"] or {"type": "identity"}, ensure_ascii=False),
+                    json.dumps(
+                        config["baseline_transform"] or {"type": "identity"},
+                        ensure_ascii=False,
+                    ),
+                    json.dumps(
+                        config["rescan_transform"] or {"type": "identity"},
+                        ensure_ascii=False,
+                    ),
                     json.dumps(config["reference_rois"], ensure_ascii=False),
                     json.dumps(config["exclude_rois"], ensure_ascii=False),
                     json.dumps(config["occluded_rois"], ensure_ascii=False),
@@ -3735,16 +4104,29 @@ def changes_start_run(request: ChangeRunRequest) -> dict[str, Any]:
                     "[]",
                     client_key,
                     created_at,
-                    1
-                    if (
-                        config["station"].get("synthetic")
-                        or config["baseline"].get("synthetic")
-                        or config["rescan"].get("synthetic")
-                    )
-                    else 0,
+                    (
+                        1
+                        if (
+                            config["station"].get("synthetic")
+                            or config["baseline"].get("synthetic")
+                            or config["rescan"].get("synthetic")
+                        )
+                        else 0
+                    ),
+                    1 if occupancy_mode else 0,
+                    (occupancy_meta or {}).get("baseline_version"),
+                    (occupancy_meta or {}).get("threshold_version"),
+                    "queued" if occupancy_mode else None,
+                    (
+                        json.dumps(occupancy_meta, ensure_ascii=False)
+                        if occupancy_meta
+                        else None
+                    ),
                 ),
             )
-    threading.Thread(target=_execute_change_run, args=(run_id, payload), daemon=True).start()
+    threading.Thread(
+        target=_execute_change_run, args=(run_id, payload), daemon=True
+    ).start()
     return _change_run_detail(run_id)
 
 
@@ -3790,6 +4172,11 @@ def changes_region_review(
                 if isinstance(change_detail, dict):
                     change_detail["review_status"] = request.review_status
                     change_detail["reviewed_at"] = reviewed_at
+                occupancy_detail = details.get("occupancy")
+                if isinstance(occupancy_detail, dict):
+                    occupancy_detail["review_status"] = request.review_status
+                    occupancy_detail["reviewed_at"] = reviewed_at
+                details["occupancy_review_status"] = request.review_status
                 inspection_review = (
                     "待复核" if request.review_status == "待复核" else "已完成"
                 )
@@ -3805,10 +4192,246 @@ def changes_region_review(
     return _change_run_detail(run_id)
 
 
+@app.get("/api/occupancy/stations")
+def occupancy_stations() -> list[dict[str, Any]]:
+    registry = change_inspection.load_registry()
+    result = []
+    for station in registry.get("stations", []):
+        try:
+            public = occupancy_inspection.station_occupancy_public(station, registry)
+        except Exception:  # noqa: BLE001 - skip malformed station entries
+            continue
+        if not public.get("enabled") and station.get("id") not in (
+            "iris2-zoneA-valve",
+            "real-station-01",
+        ):
+            # Keep disabled demo stations out of the daily occupancy selector, except real pending stations.
+            continue
+        result.append(
+            {
+                "station_id": station.get("id"),
+                "name": station.get("name"),
+                "source": station.get("source"),
+                "synthetic": bool(station.get("synthetic")),
+                "real_rescan_pending": bool(station.get("real_rescan_pending")),
+                "status_label": station.get("status_label"),
+                "note": station.get("note"),
+                "occupancy": public,
+            }
+        )
+    return result
+
+
+@app.get("/api/occupancy/stations/{station_id}/config")
+def occupancy_station_config(station_id: str) -> dict[str, Any]:
+    try:
+        raw = change_inspection.get_station(station_id)
+    except change_inspection.ChangeValidationError as exc:
+        raise HTTPException(status_code=404, detail=exc.payload()) from exc
+    return occupancy_inspection.station_occupancy_public(raw)
+
+
+@app.put("/api/occupancy/stations/{station_id}/config")
+def occupancy_update_station_config(
+    station_id: str, payload: dict[str, Any] = Body(...)
+) -> dict[str, Any]:
+    try:
+        return occupancy_inspection.update_station_config(station_id, payload)
+    except change_inspection.ChangeValidationError as exc:
+        raise HTTPException(status_code=422, detail=exc.payload()) from exc
+
+
+@app.post("/api/occupancy/stations/{station_id}/baselines")
+def occupancy_publish_baseline(
+    station_id: str, request: OccupancyBaselineRequest
+) -> dict[str, Any]:
+    try:
+        return occupancy_inspection.publish_baseline(station_id, request.model_dump())
+    except change_inspection.ChangeValidationError as exc:
+        raise HTTPException(status_code=422, detail=exc.payload()) from exc
+
+
+@app.post("/api/occupancy/stations/{station_id}/baselines/{version_id}/activate")
+def occupancy_activate_baseline(station_id: str, version_id: str) -> dict[str, Any]:
+    try:
+        return occupancy_inspection.activate_baseline(station_id, version_id)
+    except change_inspection.ChangeValidationError as exc:
+        raise HTTPException(status_code=422, detail=exc.payload()) from exc
+
+
+@app.post("/api/occupancy/inspect")
+def occupancy_inspect(request: OccupancyInspectRequest) -> dict[str, Any]:
+    overrides = {
+        key: value
+        for key, value in {
+            "voxel_mm": request.voxel_mm,
+            "tolerance_mm": request.tolerance_mm,
+            "min_voxels": request.min_voxels,
+            "registration_mode": request.registration_mode,
+            "max_registration_p90_m": request.max_registration_p90_m,
+            "visibility_check": request.visibility_check,
+        }.items()
+        if value is not None
+    }
+    try:
+        payload = occupancy_inspection.build_inspect_payload(
+            request.station_id,
+            request.rescan_capture_id,
+            client_request_id=request.client_request_id,
+            note=request.note,
+            overrides=overrides,
+            label=request.label,
+        )
+    except change_inspection.ChangeValidationError as exc:
+        raise HTTPException(status_code=422, detail=exc.payload()) from exc
+    client_key = normalize_client_key(request.client_request_id)
+    if client_key:
+        with db() as conn:
+            existing = conn.execute(
+                "SELECT * FROM change_runs WHERE client_request_id=?", (client_key,)
+            ).fetchone()
+        if existing is not None:
+            return _change_run_detail(existing["id"], idempotent_replay=True)
+    try:
+        change_inspection.build_resolved_config(payload)
+    except change_inspection.ChangeValidationError as exc:
+        error = exc.payload()
+        error["need_rescan"] = True
+        error["occupancy_status"] = (
+            occupancy_inspection.OCCUPANCY_STATUS_REGISTRATION_FAILED
+        )
+        reasons = [error.get("message")] + [
+            item.get("message")
+            for item in (error.get("issues") or [])
+            if item.get("message") and item.get("message") != error.get("message")
+        ]
+        meta = {
+            **(payload.get("occupancy_meta") or {}),
+            **(payload.get("occupancy_snapshot") or {}),
+            "status": occupancy_inspection.OCCUPANCY_STATUS_REGISTRATION_FAILED,
+            "need_rescan": True,
+            "need_retake": False,
+            "reasons": reasons,
+            "occupancy_candidate_count": 0,
+            "outside_change_count": 0,
+            "visible_candidate_count": 0,
+            "unobserved_areas": [],
+        }
+        meta.update(payload.get("occupancy_meta") or {})
+        meta["status"] = occupancy_inspection.OCCUPANCY_STATUS_REGISTRATION_FAILED
+        meta["need_rescan"] = True
+        meta["reasons"] = reasons
+        run_id = change_inspection.next_run_id()
+        created_at = datetime.now(timezone.utc).isoformat()
+        station_raw = change_inspection.get_station(request.station_id)
+        station_public = change_inspection._station_public(station_raw)
+        with db() as conn:
+            conn.execute(
+                """INSERT INTO change_runs
+                (id, dedupe_key, station_id, baseline_capture_id, rescan_capture_id,
+                 label, params, common_roi, baseline_transform, rescan_transform,
+                 reference_rois, exclude_rois, occluded_rois, status, progress,
+                 error, summary, pairs, event_record_ids, client_request_id, created_at,
+                 completed_at, synthetic, occupancy_mode, baseline_version,
+                 threshold_version, occupancy_status, occupancy_meta)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    run_id,
+                    None,
+                    request.station_id,
+                    payload["baseline_capture_id"],
+                    payload["rescan_capture_id"],
+                    payload.get("label"),
+                    json.dumps(
+                        {
+                            "voxel_mm": payload.get("voxel_mm"),
+                            "tolerance_mm": payload.get("tolerance_mm"),
+                            "min_voxels": payload.get("min_voxels"),
+                            "registration_mode": payload.get("registration_mode"),
+                            "max_registration_p90_m": payload.get(
+                                "max_registration_p90_m"
+                            ),
+                            "visibility_check": payload.get("visibility_check"),
+                        },
+                        ensure_ascii=False,
+                    ),
+                    json.dumps(
+                        payload.get("common_roi")
+                        or station_public.get("common_roi")
+                        or [],
+                        ensure_ascii=False,
+                    ),
+                    json.dumps({"type": "identity"}, ensure_ascii=False),
+                    json.dumps({"type": "identity"}, ensure_ascii=False),
+                    json.dumps(
+                        payload.get("registration_reference_rois") or [],
+                        ensure_ascii=False,
+                    ),
+                    json.dumps(payload.get("exclude_rois") or [], ensure_ascii=False),
+                    json.dumps(payload.get("occluded_rois") or [], ensure_ascii=False),
+                    "failed",
+                    _change_progress(
+                        error["stage"], 100, error["message"], failed=True
+                    ),
+                    json.dumps(error, ensure_ascii=False),
+                    json.dumps(
+                        {
+                            "occupancy_mode": True,
+                            "occupancy_status": occupancy_inspection.OCCUPANCY_STATUS_REGISTRATION_FAILED,
+                            "need_rescan": True,
+                            "baseline_version": (
+                                payload.get("occupancy_meta") or {}
+                            ).get("baseline_version"),
+                            "threshold_version": (
+                                payload.get("occupancy_meta") or {}
+                            ).get("threshold_version"),
+                        },
+                        ensure_ascii=False,
+                    ),
+                    "[]",
+                    "[]",
+                    client_key,
+                    created_at,
+                    created_at,
+                    (
+                        1
+                        if (
+                            station_public.get("synthetic")
+                            or bool(
+                                payload.get("occupancy_snapshot", {}).get("synthetic")
+                            )
+                        )
+                        else 0
+                    ),
+                    1,
+                    (payload.get("occupancy_meta") or {}).get("baseline_version"),
+                    (payload.get("occupancy_meta") or {}).get("threshold_version"),
+                    occupancy_inspection.OCCUPANCY_STATUS_REGISTRATION_FAILED,
+                    json.dumps(meta, ensure_ascii=False),
+                ),
+            )
+        return _change_run_detail(run_id)
+    return changes_start_run(ChangeRunRequest(**payload))
+
+
+@app.get("/api/occupancy/runs")
+def occupancy_runs(station_id: str | None = None) -> list[dict[str, Any]]:
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT * FROM change_runs WHERE occupancy_mode=1 ORDER BY created_at DESC LIMIT 80"
+        ).fetchall()
+    summaries = [_change_run_row_summary(row) for row in rows]
+    if station_id:
+        summaries = [item for item in summaries if item.get("station_id") == station_id]
+    return summaries
+
+
 @app.post("/api/changes/runs/{run_id}/move-pairs")
 def changes_move_pair(run_id: str, request: ChangeMovePairRequest) -> dict[str, Any]:
     with db() as conn:
-        run_row = conn.execute("SELECT * FROM change_runs WHERE id=?", (run_id,)).fetchone()
+        run_row = conn.execute(
+            "SELECT * FROM change_runs WHERE id=?", (run_id,)
+        ).fetchone()
         if run_row is None:
             raise HTTPException(status_code=404, detail=f"变化比对运行不存在：{run_id}")
         added_row = conn.execute(
@@ -3838,8 +4461,10 @@ def changes_move_pair(run_id: str, request: ChangeMovePairRequest) -> dict[str, 
         pairs = [
             pair
             for pair in pairs
-            if pair.get("added_region_id") not in (request.added_region_id, request.removed_region_id)
-            and pair.get("removed_region_id") not in (request.added_region_id, request.removed_region_id)
+            if pair.get("added_region_id")
+            not in (request.added_region_id, request.removed_region_id)
+            and pair.get("removed_region_id")
+            not in (request.added_region_id, request.removed_region_id)
         ]
         pairs.append(
             {
@@ -3866,7 +4491,9 @@ def changes_move_pair(run_id: str, request: ChangeMovePairRequest) -> dict[str, 
 @app.get("/api/changes/runs/{run_id}/changes.ply")
 def changes_run_ply(run_id: str) -> FileResponse:
     with db() as conn:
-        row = conn.execute("SELECT changes_ply_path FROM change_runs WHERE id=?", (run_id,)).fetchone()
+        row = conn.execute(
+            "SELECT changes_ply_path FROM change_runs WHERE id=?", (run_id,)
+        ).fetchone()
     if row is None or not row["changes_ply_path"]:
         raise HTTPException(status_code=404, detail="变化点云尚未生成")
     path = (ROOT / str(row["changes_ply_path"])).resolve()
@@ -3883,7 +4510,9 @@ def changes_run_ply(run_id: str) -> FileResponse:
 @app.get("/api/changes/runs/{run_id}/preview")
 def changes_run_preview(run_id: str) -> FileResponse:
     with db() as conn:
-        row = conn.execute("SELECT preview_path FROM change_runs WHERE id=?", (run_id,)).fetchone()
+        row = conn.execute(
+            "SELECT preview_path FROM change_runs WHERE id=?", (run_id,)
+        ).fetchone()
     if row is None or not row["preview_path"]:
         raise HTTPException(status_code=404, detail="变化预览尚未生成")
     path = (ROOT / str(row["preview_path"])).resolve()
@@ -3895,7 +4524,9 @@ def changes_run_preview(run_id: str) -> FileResponse:
 @app.get("/api/changes/runs/{run_id}/report")
 def changes_run_report(run_id: str) -> dict[str, Any]:
     with db() as conn:
-        row = conn.execute("SELECT report_path FROM change_runs WHERE id=?", (run_id,)).fetchone()
+        row = conn.execute(
+            "SELECT report_path FROM change_runs WHERE id=?", (run_id,)
+        ).fetchone()
     if row is None or not row["report_path"]:
         raise HTTPException(status_code=404, detail="变化报告尚未生成")
     path = (ROOT / str(row["report_path"])).resolve()
@@ -3904,7 +4535,9 @@ def changes_run_report(run_id: str) -> dict[str, Any]:
     report = json.loads(path.read_text(encoding="utf-8"))
     report = _enrich_change_report(run_id, report)
     try:
-        path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+        path.write_text(
+            json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
     except OSError:
         pass
     return report

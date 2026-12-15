@@ -217,7 +217,7 @@ function newClientId() {
 function recordLayerOf(record: AlertRecord | null): RecordLayer | null {
   if (!record) return null;
   const details = record.details ?? {};
-  if (details.layer === 'change' || details.change) return 'change';
+  if (details.layer === 'occupancy' || details.occupancy || details.layer === 'change' || details.change) return 'change';
   if (details.layer === 'gear' || details.gear) return 'gear';
   if (details.layer === 'lidar' || details.layer === 'vggt') return details.layer;
   if (details.two_view) return 'lidar';
@@ -1788,7 +1788,7 @@ function App() {
   const [pendingRetry, setPendingRetry] = useState<{ label: string; run: () => void } | null>(null);
   const [vggtFilter, setVggtFilter] = useState<VggtFilter>({ preset: 'balanced', tolerance: 0.05, minSupport: 1, minNeighbors: 20 });
   const [vggtStats, setVggtStats] = useState<VggtStats | null>(null);
-  const [appMode, setAppMode] = useState<'inspect' | 'change'>('inspect');
+  const [appMode, setAppMode] = useState<'inspect' | 'change'>('change');
   const [changeCatalog, setChangeCatalog] = useState<ChangeCatalog | null>(null);
   const [changeRuns, setChangeRuns] = useState<ChangeRunSummary[]>([]);
   const [activeChangeRun, setActiveChangeRun] = useState<ChangeRunDetail | null>(null);
@@ -2502,6 +2502,15 @@ function App() {
   const changeBaselineUrl = changeBaselineCapture?.cloud_url ? `${API}${changeBaselineCapture.cloud_url}` : null;
   const changeRescanUrl = changeRescanCapture?.cloud_url ? `${API}${changeRescanCapture.cloud_url}` : null;
   const changeChangesUrl = activeChangeRun?.changes_ply_url ? `${API}${activeChangeRun.changes_ply_url}` : null;
+  const changeInspectionZone = activeChangeRun?.occupancy?.inspection_zone ?? changeStation?.occupancy?.inspection_zone ?? null;
+  const changeOccStatus = activeChangeRun?.occupancy?.status ?? activeChangeRun?.occupancy_status ?? activeChangeRun?.summary?.occupancy_status ?? null;
+  const changeBaselineVersionLabel =
+    activeChangeRun?.baseline_version ??
+    (changeStation?.occupancy?.active_baseline_version && typeof changeStation.occupancy.active_baseline_version === 'object'
+      ? changeStation.occupancy.active_baseline_version.version_id
+      : null) ??
+    changeSelection.baselineId ??
+    '—';
   const selectedChangeRegion = activeChangeRun?.regions.find((item) => item.id === changeSelectedRegionId) ?? null;
   const changeCloudError = Object.entries(changeCloudStatus)
     .filter(([, item]) => item.state === 'error')
@@ -2544,8 +2553,8 @@ function App() {
           </div>
         </div>
         <nav className="top-nav">
-          <button className={`nav-item ${appMode === 'inspect' ? 'active' : ''}`} onClick={() => setAppMode('inspect')}><Activity size={15} />实时巡检</button>
-          <button className={`nav-item ${appMode === 'change' ? 'active' : ''}`} onClick={() => setAppMode('change')}><Layers3 size={15} />变化巡检</button>
+          <button className={`nav-item ${appMode === 'change' ? 'active' : ''}`} onClick={() => setAppMode('change')}><Layers3 size={15} />检修区巡检</button>
+          <button className={`nav-item ${appMode === 'inspect' ? 'active' : ''}`} onClick={() => setAppMode('inspect')}><Activity size={15} />独立演示（IRIS / VGGT / 双视角 / 齿轮）</button>
           <button className="nav-item" onClick={() => setToast(scene?.demo ? '当前为程序化模拟场景（联调用）。' : `当前场景：${scene?.title}；来源：${scene?.source}；模型：${scene?.model ?? '—'}`)}><Layers3 size={15} />场景资产</button>
           <button className="nav-item" onClick={() => window.open(`${API}/api/inspections/export`, '_blank')}><Download size={15} />导出记录</button>
         </nav>
@@ -2641,7 +2650,7 @@ function App() {
                 <div className="empty-alert"><ShieldCheck size={20} /><span>暂无巡检记录</span><small>在右侧关键帧照片中点击设备创建巡检点</small></div>
               )}
             </div>
-            <div className="asset-foot"><span className="foot-pip" />{appMode === 'change' ? '变化巡检坐标系' : '场景坐标系'} <span className="foot-dim">{appMode === 'change' ? '工位坐标 · 两期独立采集' : scene?.demo ? '模拟坐标' : layer === 'lidar' ? 'IRIS 米制（双视角）' : provenance?.scale_status ? 'VGGT 按站点位置相似校准' : '未做尺度校准'}</span></div>
+            <div className="asset-foot"><span className="foot-pip" />{appMode === 'change' ? '检修区巡检坐标系' : '场景坐标系'} <span className="foot-dim">{appMode === 'change' ? '工位坐标 · 空置基准 vs 本次复扫' : scene?.demo ? '模拟坐标' : layer === 'lidar' ? 'IRIS 米制（双视角）' : provenance?.scale_status ? 'VGGT 按站点位置相似校准' : '未做尺度校准'}</span></div>
           </section>
           {appMode === 'inspect' ? (
             <>
@@ -2669,25 +2678,27 @@ function App() {
             </>
           ) : (
             <section className="panel scene-meta change-side-meta">
-              <div className="section-label"><span>变化巡检</span><span className="meta-status"><span className="live-dot" />{activeChangeRun ? activeChangeRun.status : '就绪'}</span></div>
+              <div className="section-label"><span>检修区占用巡检</span><span className="meta-status"><span className="live-dot" />{activeChangeRun ? activeChangeRun.status : '就绪'}</span></div>
               <div className="meta-grid">
-                <div><small>当前工位</small><b>{changeSelection.stationId || '—'}</b></div>
-                <div><small>基准期 / 复扫期</small><b>{changeSelection.baselineId || '—'} → {changeSelection.rescanId || '—'}</b></div>
-                <div><small>比对类型</small><b>{changeComparisonLabel}</b></div>
+                <div><small>当前工位</small><b>{changeStation?.name ?? changeSelection.stationId ?? '—'}</b></div>
+                <div><small>空置基准 / 本次复扫</small><b>{changeBaselineVersionLabel} → {changeSelection.rescanId || '—'}</b></div>
+                <div><small>检查结果</small><b>{changeOccStatus ?? (activeChangeRun ? `候选 ${activeChangeRun.regions.length} 处` : '尚未执行')}</b></div>
+                <div><small>新增占用候选</small><b>{activeChangeRun?.occupancy?.occupancy_candidate_count ?? activeChangeRun?.occupancy_candidate_count ?? activeChangeRun?.summary?.occupancy_candidate_count ?? (changeOccStatus ? 0 : '—')}</b></div>
+                <div><small>需重扫 / 需补拍</small><b>{activeChangeRun?.occupancy?.need_rescan ? '需重扫' : activeChangeRun?.occupancy?.need_retake ? '需补拍' : activeChangeRun ? '否' : '—'}</b></div>
+                <div><small>基准 / 阈值版本</small><b>{activeChangeRun?.baseline_version ?? activeChangeRun?.occupancy?.baseline_version_id ?? '—'} / {activeChangeRun?.threshold_version ?? activeChangeRun?.occupancy?.threshold_version ?? '—'}</b></div>
                 <div>
                   <small>数据属性 / 独立复扫</small>
                   <b>
                     {changeStationSynthetic
-                      ? '合成移位样例（非实测复扫）'
+                      ? '合成测试数据（非实测复扫）'
                       : changePendingRealRescan
                         ? `待补采真实复扫${changeRescanCapture?.independent_rescan ? '' : '（非独立采集）'}`
                         : `真实独立复扫（${changeBaselineCapture?.station_id ?? changeStation?.id ?? '—'}）`}
                   </b>
                 </div>
                 <div><small>数据来源</small><b>{changeRescanCapture?.source ?? changeBaselineCapture?.source ?? changeStation?.source ?? '—'}</b></div>
-                <div><small>当前比对</small><b>{activeChangeRun ? `${activeChangeRun.id.slice(-10)} · ${activeChangeRun.status}` : '尚未执行'}</b></div>
-                <div><small>候选统计</small><b>{activeChangeRun ? `新增 ${activeChangeRun.summary?.added_count ?? 0} / 消失 ${activeChangeRun.summary?.removed_count ?? 0} / 待复核 ${activeChangeRun.summary?.pending_count ?? 0}` : '—'}</b></div>
-                <div><small>当前视图</small><b>{changeView === 'baseline' ? '基准期' : changeView === 'rescan' ? '复扫期' : '变化叠加'}</b></div>
+                <div><small>本次采集时间</small><b>{fmtTime(changeRescanCapture?.acquired_at ?? activeChangeRun?.rescan_capture?.acquired_at ?? '')}</b></div>
+                <div><small>当前视图</small><b>{changeView === 'baseline' ? '空置基准' : changeView === 'rescan' ? '本次复扫' : '变化叠加'}</b></div>
                 <div><small>坐标系 / 单位</small><b>{changeStation?.coordinate_system ?? '—'} · {changeStation?.units ?? 'm'}</b></div>
               </div>
             </section>
@@ -2698,8 +2709,8 @@ function App() {
           <section className="center-stage change-stage">
             <div className="scene-toolbar">
               <div className="scene-heading">
-                <span className="scene-breadcrumb">变化巡检 <ChevronRight size={13} /> {changeStation?.name ?? '真实工厂双期点云比对'} <span className="scene-id-chip">{changeSelection.stationId || '—'}</span></span>
-                <h1>真实工厂双期点云变化巡检 <span className="scene-tag">TWO-PERIOD</span></h1>
+                <span className="scene-breadcrumb">检修区巡检 <ChevronRight size={13} /> {changeStation?.name ?? '固定工位检修区占用巡检'} <span className="scene-id-chip">{changeSelection.stationId || '—'}</span></span>
+                <h1>固定工位检修区占用巡检 <span className="scene-tag">OCCUPANCY PILOT</span></h1>
               </div>
               <div className="scene-controls">
                 <button className="tool-button" onClick={() => setChangeResetKey((value) => value + 1)}><Maximize2 size={14} />重置视角</button>
@@ -2718,33 +2729,34 @@ function App() {
                 resetKey={changeResetKey}
                 onRegionClick={handleChangeRegionSelect}
                 onCloudStatus={handleChangeCloudStatus}
+                inspectionZone={changeInspectionZone}
               />
               <div className="scene-overlay scene-top-left">
-                <span className="view-pill"><Eye size={13} /> 变化巡检 · {changeView === 'baseline' ? '基准期' : changeView === 'rescan' ? '复扫期' : '变化叠加'}</span>
+                <span className="view-pill"><Eye size={13} /> 检修区巡检 · {changeView === 'baseline' ? '空置基准' : changeView === 'rescan' ? '本次复扫' : '变化叠加'}</span>
                 <span className="coord-pill">{changeStation?.coordinate_system ?? '工位米制坐标'}</span>
               </div>
               <div className="scene-overlay scene-top-right">
                 <div className="layer-switch change-view-switch">
-                  <button className={`layer-button ${changeView === 'baseline' ? 'active' : ''}`} onClick={() => setChangeView('baseline')}><i className="legend-dot change-baseline-dot" />基准期</button>
-                  <button className={`layer-button ${changeView === 'rescan' ? 'active' : ''}`} onClick={() => setChangeView('rescan')}><i className="legend-dot change-rescan-dot" />复扫期</button>
+                  <button className={`layer-button ${changeView === 'baseline' ? 'active' : ''}`} onClick={() => setChangeView('baseline')}><i className="legend-dot change-baseline-dot" />空置基准</button>
+                  <button className={`layer-button ${changeView === 'rescan' ? 'active' : ''}`} onClick={() => setChangeView('rescan')}><i className="legend-dot change-rescan-dot" />本次复扫</button>
                   <button className={`layer-button ${changeView === 'overlay' ? 'active' : ''}`} onClick={() => setChangeView('overlay')}><i className="legend-dot change-overlay-dot" />变化叠加</button>
                 </div>
-                <div className="layer-caption"><b>{activeChangeRun ? activeChangeRun.label : '尚未执行两期比对'}</b><span>{changeBaselineCapture?.label ?? '未选择基准期'} → {changeRescanCapture?.label ?? '未选择复扫期'}</span></div>
+                <div className="layer-caption"><b>{activeChangeRun ? activeChangeRun.label : '等待检修区巡检'}</b><span>{changeBaselineCapture?.label ?? '未选择空置基准'} → {changeRescanCapture?.label ?? '请选择本次复扫'}{changeOccStatus ? ` · ${changeOccStatus}` : ''}</span></div>
               </div>
               <div className="scene-overlay axis-legend"><span>X</span><i /><span>Y</span><i /><span>Z</span></div>
               <div className="scene-overlay scene-bottom-left">
-                <span className={`demo-chip ${changeStationSynthetic || changePendingRealRescan ? '' : 'real-chip'}`}><span />{changeStationSynthetic ? '合成移位样例（非实测复扫）' : changePendingRealRescan ? '待补采真实复扫' : '现场双期比对（真实独立复扫）'}</span>
-                <span>{changeComparisonLabel}</span>
-                <span>{activeChangeRun ? `${activeChangeRun.regions.length} 处候选` : '等待比对'}</span>
+                <span className={`demo-chip ${changeStationSynthetic || changePendingRealRescan ? '' : 'real-chip'}`}><span />{changeStationSynthetic ? '合成测试数据（非实测复扫）' : changePendingRealRescan ? '待补采真实复扫' : '真实采集'}</span>
+                <span>{changeOccStatus ?? changeComparisonLabel}</span>
+                <span>{activeChangeRun ? `${activeChangeRun.regions.length} 处候选` : '等待巡检'}</span>
                 <span>·</span>
-                <span>{changeView === 'baseline' ? '显示基准期点云' : changeView === 'rescan' ? '显示复扫期点云' : '显示复扫期 + 变化叠加'}</span>
+                <span>{changeView === 'baseline' ? '显示空置基准点云' : changeView === 'rescan' ? '显示本次复扫点云' : '显示复扫期 + 变化叠加 + 检修区边界'}</span>
               </div>
               {changeView === 'overlay' && (
                 <div className="scene-overlay change-legend">
+                  <span><i className="legend-dot" style={{ background: '#9be15d' }} />检修区边界（固定工位）</span>
                   <span><i className="legend-dot change-added-dot" />新增候选（橙红）</span>
                   <span><i className="legend-dot change-removed-dot" />消失候选（青色）</span>
                   <span><i className="legend-dot change-pending-dot" />待复核（观测不足）</span>
-                  <span><i className="legend-dot change-confirm-dot" />已确认变化</span>
                 </div>
               )}
               {changeCloudError && (
@@ -2758,7 +2770,7 @@ function App() {
                 <div className="focus-card change-focus-card">
                   <span className="focus-kicker"><MapPin size={12} /> 当前候选</span>
                   <b>{selectedChangeRegion.id}</b>
-                  <small>{selectedChangeRegion.label} · {selectedChangeRegion.review_status}{selectedChangeRegion.pending_review ? ' · 观测不足待复核' : ''}</small>
+                  <small>{selectedChangeRegion.label} · {selectedChangeRegion.review_status}{selectedChangeRegion.sightline?.label ? ` · ${selectedChangeRegion.sightline.label}` : ''}{selectedChangeRegion.in_inspection_zone === false ? ' · 检修区外' : selectedChangeRegion.occupancy_candidate ? ' · 区内占用候选' : ''}</small>
                 </div>
               )}
             </div>

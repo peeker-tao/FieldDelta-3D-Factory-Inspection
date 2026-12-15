@@ -3,6 +3,43 @@
 > 当前交付主线已切换为 **真实 IRIS-v2 全景裁切 → 官方 VGGT-1B 推理 → 真实点云/关键帧接入页面 → 点击关键帧照片创建设备巡检点 → 三维标记聚焦**，并在其上完成 **双视角同部位米制三维定位验证**（两个关键帧各自独立落点、一致性检查、局部表面融合、第三视角复核、页面交互与记录回看），以及 **真实工厂双期点云变化巡检**（两期采集管理 → 预检/配准/共同范围/可见性 → 双向变化候选 → 复核/移位配对/历史记录）。
 > 红外/双光巡检、仪表越界检测保留为下一阶段/模拟联调能力，均在界面中标明“模拟样例（非实测）”。
 
+## 本次交付（第六轮）：固定工位检修区占用巡检试点（FieldDelta Occupancy Pilot）
+
+> **数据声明**：默认工位 `toolbox-station-01` 的 `T0~T7` 均为**程序化合成的软件联调数据（`synthetic: true`）**，不是实测复扫；T0 空置基准、T1 空置对照、T2 占用对照（检修区内 B）、T3 遮挡对照、T4 移除对照、T5 区域外对照、T6 单位错误（mm）、T7 配准失败。真实 IRIS-v2 LiDAR/VGGT 仍是同一期真实资产，只保留在“独立演示”入口。当前没有真实工位同一检修区的独立复扫，**现场检出率、误报率、定位精度、未参与开发人员操作验收均待实测**，本报告不使用合成结果代替现场指标。详见 `reports/occupancy_pilot.md`。
+
+### 1. 工位配置与日常巡检分离
+- 新增 `backend/app/occupancy_inspection.py`：工位管理员一次配置检修区边界、固定配准参考区、配准排除区（自动追加检修区精确边界）、采集站位说明、固定控制点及容差、采集路线、阈值版本（TV-xxxx，保留历史）与已确认空置基准版本（BV-xxxx，发布需 `confirm=true` 明确确认，旧版本保留可切换）。
+- 接口：`GET /api/occupancy/stations`、`GET/PUT /api/occupancy/stations/{id}/config`、`POST /api/occupancy/stations/{id}/baselines`、`POST /api/occupancy/stations/{id}/baselines/{version_id}/activate`、`POST /api/occupancy/inspect`、`GET /api/occupancy/runs`；`change_runs` 迁移新增 `occupancy_mode / baseline_version / threshold_version / occupancy_status / occupancy_meta`，每个运行记录可追溯当时使用的空置基准与阈值版本。
+- 巡检员只需选工位、选择/导入本次复扫并查看结果；系统自动选用该工位当前有效空置基准与阈值；体素/容差/最小体素/配准模式/共同范围收进“高级设置”，点云单位在导入表单，VGGT 调参在“独立演示”入口。
+- 采集登记新增路线（已配准米制 PLY / 现场 LiDAR / 手机照片→每期独立 VGGT→固定控制点统一坐标与尺度）与站位；导入表单与固定控制点校验支持 phone→VGGT 路线要求，但当前**实际跑通的是已配准米制 PLY 导入（合成）**，真实照片/VGGT 与 LiDAR 两期路线待实测。
+- 注册表 `load_registry/save_registry` 增加进程内锁、原子替换与 Windows 冲突重试，避免轮询/保存并发导致的读写冲突。
+
+### 2. 从「变化点」到「可复核占用候选」
+- `analyze_pair` 在租用现有双向点云比较/配准/阈值/证据输出基础上应用 `occupancy_snapshot`：固定参考区残差 P90 超阈值、固定控制点校验失败、单位非米制、共同覆盖不足时给出「配准失败 / 需重扫」及具体原因；失败运行与采集/照片/点云均保留；配准失败不再输出大量无效候选。
+- 区域新增 `in_inspection_zone / zone_scope / occupancy_candidate / sightline / recommended_review`；日常告警列表优先显示检修区内新增候选，区外变化单独列为「检修区外变化（仅三维对照，不计入检修区告警列表）」。
+- 视线/遮挡：相机位姿/内参与点云构建前景深度缓冲，区分「可见表面 / 前景遮挡 / 无足够观测」；仅有 PLY 且缺可见性证据时保留候选并标「视线未验证 / 待复核」；检修区按 10 cm 体素统计已观测/未观测/物体自身遮挡阴影，未观测区域不计为空置，未观测比例 > 10% 或显著未观测区域 → 「观测不足」并列出「需补拍区域」。整体状态区分「检出占用候选 / 已观测范围内未发现占用 / 观测不足 / 配准失败」；复核结论支持「确认占用 / 判为误报 / 需补拍 / 待复核」，写入 `change_regions`、`inspections`（`details.layer='occupancy'`）与 `change_report.json`。
+
+### 3. 页面与证据流程
+- 默认进入「检修区巡检」（`frontend/src/App.tsx`、`frontend/src/change.tsx`）：首屏显示工位、有效空置基准/阈值版本、检修区边界、本次采集时间、检查结果与新增占用候选数；三维视图绘制绿色检修区边界，点击候选聚焦并回看基准/复扫/叠加同视角截图与现场照片、区域边界/位置/来源/时间/视线判断及复核按钮；切换空置基准/本次复扫/变化叠加共用观察角度；历史运行/左侧记录可重开同一处证据。
+- 管理员配置区可维护检修区/参考区/排除区/站位/控制点/路线/阈值与空置基准版本（发布需勾选确认，旧版本保留可切换）。
+- IRIS 单期场景、VGGT 重建对照、双视角与齿轮台架保留在顶部「独立演示（IRIS / VGGT / 双视角 / 齿轮）」入口。
+
+### 4. 软件联调验收结果（合成对照，非现场指标）
+- 浏览器端到端验收 `scripts/verify_occupancy_demo.py`（无头 Chrome，1600×1000，`data/verification/occupancy/acceptance_result.json`，`ok=true`，2026-12-15 19:00:24~19:01:36；控制台错误 0 / JS 异常 0 / 失败响应 0）：
+  - 默认进入检修区巡检；首屏显示 BV-0001 / TV-0001 与检修区边界；独立演示入口（单期场景、VGGT 调参、台架）保留。
+  - **空置对照 T1**：`已观测范围内未发现占用`，占用候选 0，观测 280/280 体素，耗时 2031.5 ms。
+  - **占用对照 T2**：`检出占用候选`，区内占用候选 1 处（中心 `0.446, 0.203, 0.349 m`，1381 体素，视线「可见表面」），区外移除变化 1 处仅在区外对照；点击聚焦加载 3 张同视角截图与 2 期照片，复核保存「确认占用」写入记录；耗时 4198.8 ms。
+  - **移除对照 T4**：`已观测范围内未发现占用`，候选 0；历史仍保留 T2 运行与「确认占用」，可重开同一证据；耗时 2374.7 ms。
+  - **遮挡对照 T3**：`观测不足`，未观测 75.4%（211/280 体素），需补拍区域 1 处（中心 `0.500, 0.225, 0.396 m`），候选标「需补拍」；耗时 3749.5 ms。
+  - **区域外对照 T5**：`已观测范围内未发现占用`，告警候选 0，区外变化 2 处只在区外列表/三维对照显示；耗时 3637.0 ms。
+  - **单位错误 T6**：失败运行 `配准失败 / 需重扫`（`units_not_metric`，复扫为 mm），采集 `T6-unit-mm` 与照片保留在清单；流程 2.39 s。
+  - **配准失败 T7**：`配准失败 / 需重扫`，候选 0；原因含参考区残差 P90 0.08869 m > 0.05 m、控制点 CP2 超出 0.08 m，采集证据保留；耗时 3475.9 ms。
+  - **管理员版本**：发布 BV-0002 后版本 1→2 且旧版保留，界面切回 BV-0001；阈值 20→21 mm 生成 TV-0002、恢复 20 mm 生成 TV-0003，保留 `TV-0001/0002/0003` 历史；检修区精确边界已加入配准排除区。
+- 后端测试：`backend/tests/test_occupancy.py` 新增 19 项；全套 `python -m unittest discover -s backend\tests -t .` **83 项通过**。
+- 截图/对照图：`data/verification/occupancy/01_default_occupancy_entry.png`、`01b_independent_demo_entry.png`、`02_empty_control.png`、`03a_occupancy_result_summary.png`、`03_occupancy_candidate_focus.png`、`03b_same_view_evidence_and_photos.png`、`04_review_confirmed_occupancy.png`、`05_removal_recovered_empty.png`、`06_history_reopen_same_evidence.png`、`07_occluded_insufficient_retake_areas.png`、`08_outside_zone_not_alerted.png`、`09_unit_mismatch_need_rescan.png`、`10_registration_failed_need_rescan.png`、`11_admin_config_baseline_versions.png` 与 `comparison_{baseline,rescan,overlay,photo_1,photo_2}.png`。
+- 启动：后端 `python -m uvicorn backend.app.main:app --app-dir <项目根> --host 127.0.0.1 --port 8000`（或 `.\scripts\run_backend.ps1`）；前端 `npm.cmd --prefix frontend run build` 后运行 `.\scripts\run_cached.ps1`。
+- **待实测**：真实工位独立采集（多轮空置对照定容差并统计误报、真实占用/移除/遮挡/区域外对照）、真实 phone→VGGT 每期独立建图与固定控制点统一坐标尺度、真实 LiDAR 两期采集、未参与开发人员操作计时与漏检/误报、现场检出率与精度（本报告不汇报合成现场指标）。详见 `reports/occupancy_pilot.md`。
+
 ## 本次交付（第五轮）：数据来源标注修正、真实工位接入准备与正式阈值
 
 > **数据声明**：`toolbox-station-01` 的 `T0/T1/T2/T3` 均为**合成移位样例**（程序化生成点云与照片，非实测复扫）；T2 不再称为“真实变化样例”。现有 IRIS-v2 LiDAR 与 VGGT 为**同一期真实单期采集**，标为“同一期几何对照”。仓库当前仍无同一工位的真实独立复扫，`real-station-01` 与 `iris2-zoneA-valve` 界面显示“待补采真实复扫”；真实工位验收项标为**待验收**，不报告真实定位/位移误差。详细报告见 `reports/real_station_change_inspection.md`。

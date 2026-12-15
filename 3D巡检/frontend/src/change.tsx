@@ -30,6 +30,9 @@ export type ChangeCapture = {
   source?: string;
   dataset?: string;
   device_type?: string;
+  route?: string | null;
+  route_label?: string;
+  standpoint?: string | null;
   independent_rescan?: boolean;
   independent_rescan_label?: string;
   acquisition_id?: string | null;
@@ -49,6 +52,126 @@ export type ChangeCapture = {
   cloud_url?: string;
   bbox_m?: { min: number[]; max: number[] };
   station_synthetic?: boolean;
+};
+
+export type OccupancyBox = { name?: string; min: number[]; max: number[] };
+
+export type OccupancyBaselineVersion = {
+  version: number;
+  version_id: string;
+  capture_id: string;
+  label?: string;
+  confirmed_empty?: boolean;
+  confirmed_at?: string;
+  confirmed_by?: string;
+  note?: string;
+  active?: boolean;
+  previous_active?: string | null;
+  capture_acquired_at?: string;
+  capture_device_type?: string;
+  capture_source?: string;
+};
+
+export type OccupancyThresholds = {
+  voxel_mm?: number;
+  tolerance_mm?: number;
+  min_voxels?: number;
+  registration_mode?: string;
+  max_registration_p90_m?: number;
+  visibility_check?: boolean;
+  version?: number;
+  version_id?: string;
+  updated_at?: string | null;
+  note?: string;
+};
+
+export type OccupancyStationConfig = {
+  enabled?: boolean;
+  inspection_zone?: OccupancyBox | null;
+  capture_standpoints?: { id?: string; description?: string; position?: number[] }[];
+  control_points?: { id?: string; position_m?: number[]; description?: string }[];
+  control_point_tolerance_m?: number;
+  acquisition_route?: string;
+  common_roi?: number[] | null;
+  registration_reference_rois?: OccupancyBox[];
+  exclude_rois?: OccupancyBox[];
+  thresholds?: OccupancyThresholds | null;
+  threshold_history?: OccupancyThresholds[];
+  baseline_versions?: OccupancyBaselineVersion[];
+  active_baseline_version?: OccupancyBaselineVersion | string | null;
+  active_thresholds?: OccupancyThresholds | null;
+  active_baseline_capture?: ChangeCapture | null;
+  captures?: ChangeCapture[];
+  capture_count?: number;
+  route_label?: string;
+  pending_setup?: boolean;
+  station_synthetic?: boolean;
+  station_status_label?: string;
+  real_rescan_pending?: boolean;
+  note?: string;
+};
+
+export type OccupancySightline = {
+  status?: 'visible' | 'foreground_occluded' | 'insufficient' | 'unverified' | string;
+  label?: string;
+  pending_review?: boolean;
+  reasons?: string[];
+  observed_fraction?: number | null;
+  foreground_fraction?: number | null;
+  compared_samples?: number;
+  cameras_used?: number;
+  method?: string;
+  occluded_rois?: string[];
+  partially_occluded?: boolean;
+  samples?: number;
+};
+
+export type OccupancyResult = {
+  enabled?: boolean;
+  mode?: string;
+  status?: string;
+  status_label?: string;
+  need_rescan?: boolean;
+  need_retake?: boolean;
+  reasons?: string[];
+  inspection_zone?: OccupancyBox | null;
+  baseline_version?: OccupancyBaselineVersion | Record<string, any> | null;
+  baseline_version_id?: string | null;
+  baseline_capture_id?: string | null;
+  baseline_acquired_at?: string | null;
+  threshold_version?: string | null;
+  thresholds?: OccupancyThresholds | null;
+  threshold_note?: string | null;
+  capture_standpoints?: { id?: string; description?: string; position?: number[] }[];
+  control_points?: { id?: string; position_m?: number[]; description?: string }[];
+  control_point_tolerance_m?: number;
+  control_point_check?: { configured?: boolean; ok?: boolean; tolerance_m?: number; max_residual_m?: number; points?: any[]; note?: string } | null;
+  acquisition_route?: string;
+  acquisition_route_label?: string;
+  rescan_route_label?: string;
+  station_id?: string;
+  station_name?: string;
+  rescan_capture_id?: string | null;
+  rescan_acquired_at?: string | null;
+  rescan_source?: string | null;
+  rescan_device_type?: string | null;
+  rescan_standpoint?: string | null;
+  registration?: { quality?: string; p90_m?: number; median_m?: number; max_p90_m?: number; mode?: string } | null;
+  coverage?: { observed_ratio?: number; unobserved_ratio?: number; zone_voxels?: number; observed_voxels?: number; unobserved_voxels?: number; method?: string; has_depth_evidence?: boolean } | null;
+  unobserved_areas?: { name: string; voxels: number; center_m: number[]; min_m: number[]; max_m: number[] }[];
+  observed_ratio?: number;
+  unobserved_ratio?: number;
+  occupancy_candidate_count?: number;
+  occupancy_candidate_ids?: string[];
+  visible_candidate_count?: number;
+  outside_change_count?: number;
+  outside_change_ids?: string[];
+  removed_in_zone_count?: number;
+  retake_candidate_ids?: string[];
+  sightline_method?: string;
+  has_visibility_evidence?: boolean;
+  review_statuses?: string[];
+  note?: string;
 };
 
 export type ChangeStation = {
@@ -77,6 +200,7 @@ export type ChangeStation = {
   planned_captures?: Record<string, any>[];
   formal_params?: Record<string, any> | null;
   threshold_calibration?: Record<string, any> | null;
+  occupancy?: OccupancyStationConfig | null;
   note?: string;
 };
 
@@ -111,7 +235,20 @@ export type ChangeRegion = {
     rescan_visible?: boolean | null;
     method?: string;
     occluded_rois?: string[];
+    sightline?: OccupancySightline;
+    in_inspection_zone?: boolean;
+    zone_scope?: string;
+    occupancy_candidate?: boolean;
+    recommended_review?: string;
+    partially_occluded?: boolean;
+    partial_unobserved?: boolean;
+    unobserved_areas?: string[];
   } | null;
+  sightline?: OccupancySightline | null;
+  in_inspection_zone?: boolean | null;
+  zone_scope?: string | null;
+  occupancy_candidate?: boolean | null;
+  recommended_review?: string | null;
   evidence?: {
     baseline_image?: string;
     rescan_image?: string;
@@ -149,6 +286,12 @@ export type ChangeRunSummary = {
   comparison_kind?: string;
   comparison_label?: string;
   independent_rescan?: boolean;
+  occupancy_mode?: boolean;
+  occupancy_status?: string | null;
+  baseline_version?: string | null;
+  threshold_version?: string | null;
+  occupancy_candidate_count?: number | null;
+  unobserved_ratio?: number | null;
   summary?: Record<string, any>;
   progress?: { stage?: string; percent?: number; message?: string; failed?: boolean };
   error_message?: string | null;
@@ -172,6 +315,11 @@ export type ChangeRunDetail = ChangeRunSummary & {
   comparison_kind?: string;
   comparison_label?: string;
   independent_rescan?: boolean;
+  occupancy_mode?: boolean;
+  occupancy_status?: string | null;
+  occupancy?: OccupancyResult | null;
+  baseline_version?: string | null;
+  threshold_version?: string | null;
   station_formal_params?: Record<string, any> | null;
   threshold_calibration?: Record<string, any> | null;
   params: Record<string, any>;
@@ -239,9 +387,18 @@ function coordText(values?: number[] | null) {
 }
 
 function statusTag(region: ChangeRegion) {
-  if (region.review_status === '确认变化' || region.review_status === '判为误报') return region.review_status;
+  if (region.review_status === '确认变化' || region.review_status === '确认占用' || region.review_status === '判为误报' || region.review_status === '需补拍') return region.review_status;
+  if (region.sightline?.label) return `${region.review_status || '待复核'} · ${region.sightline.label}`;
   if (region.pending_review) return '待复核 · 观测不足';
   return region.review_status || '待复核';
+}
+
+function occupancyReviewClass(status: string, pending?: boolean) {
+  if (status === '确认占用' || status === '确认变化') return 'confirmed';
+  if (status === '判为误报') return 'false-positive';
+  if (status === '需补拍') return 'retake';
+  if (pending) return 'pending';
+  return 'open';
 }
 
 function captureSourceLabel(capture?: ChangeCapture | null) {
@@ -293,6 +450,7 @@ export function ChangeScene({
   resetKey,
   onRegionClick,
   onCloudStatus,
+  inspectionZone,
 }: {
   baselineUrl: string | null;
   rescanUrl: string | null;
@@ -304,6 +462,7 @@ export function ChangeScene({
   resetKey: number;
   onRegionClick: (regionId: string) => void;
   onCloudStatus?: (status: { key: string; state: 'idle' | 'loading' | 'ready' | 'error'; message?: string }) => void;
+  inspectionZone?: OccupancyBox | null;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
@@ -334,7 +493,9 @@ export function ChangeScene({
   const cloudStateRef = useRef<Record<string, 'idle' | 'loading' | 'ready' | 'error'>>({});
   const fitRef = useRef<() => void>(() => undefined);
   const focusRef = useRef<(regionId: string) => void>(() => undefined);
+  const zoneRef = useRef<THREE.Group | null>(null);
   const [markerVersion, setMarkerVersion] = useState(0);
+  const zoneKey = inspectionZone ? JSON.stringify([inspectionZone.min, inspectionZone.max]) : '';
 
   viewRef.current = view;
   regionsRef.current = regions;
@@ -823,6 +984,54 @@ export function ChangeScene({
     }
   }, [selectedRegionId]);
 
+  // Draw the fixed inspection-zone boundary (maintenance bay) in the scene.
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) return undefined;
+    if (zoneRef.current) {
+      root.remove(zoneRef.current);
+      zoneRef.current.traverse((node) => {
+        const mesh = node as THREE.Mesh;
+        if (mesh.geometry) mesh.geometry.dispose();
+        const material = (mesh as unknown as { material?: THREE.Material | THREE.Material[] }).material;
+        if (Array.isArray(material)) material.forEach((item) => item.dispose());
+        else material?.dispose();
+      });
+      zoneRef.current = null;
+    }
+    if (!inspectionZone || !Array.isArray(inspectionZone.min) || !Array.isArray(inspectionZone.max)) {
+      if (hostRef.current) hostRef.current.dataset.changeZone = '0';
+      return undefined;
+    }
+    const min = new THREE.Vector3(...(inspectionZone.min as [number, number, number]));
+    const max = new THREE.Vector3(...(inspectionZone.max as [number, number, number]));
+    const center = min.clone().add(max).multiplyScalar(0.5);
+    const size = max.clone().sub(min);
+    const group = new THREE.Group();
+    group.name = 'inspection-zone';
+    const geometry = new THREE.BoxGeometry(Math.max(size.x, 0.02), Math.max(size.y, 0.02), Math.max(size.z, 0.02));
+    const edges = new THREE.LineSegments(
+      new THREE.EdgesGeometry(geometry),
+      new THREE.LineBasicMaterial({ color: '#9be15d', transparent: true, opacity: 0.95 }),
+    );
+    edges.position.copy(center);
+    const fill = new THREE.Mesh(
+      geometry,
+      new THREE.MeshBasicMaterial({ color: '#9be15d', transparent: true, opacity: 0.08, depthWrite: false }),
+    );
+    fill.position.copy(center);
+    group.add(edges, fill);
+    root.add(group);
+    zoneRef.current = group;
+    if (hostRef.current) {
+      hostRef.current.dataset.changeZone = '1';
+      hostRef.current.dataset.changeZoneMin = inspectionZone.min.join(',');
+      hostRef.current.dataset.changeZoneMax = inspectionZone.max.join(',');
+    }
+    return undefined;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [zoneKey]);
+
   return (
     <div className="change-scene-host" ref={hostRef} data-change-view={view} data-change-selected={selectedRegionId ?? ''}>
       <div className="change-change-markers">
@@ -908,11 +1117,33 @@ export function ChangeInspectionPanel({
   const [pairTargetId, setPairTargetId] = useState('');
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [occBusy, setOccBusy] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [adminBusy, setAdminBusy] = useState(false);
+  const [adminZone, setAdminZone] = useState<number[]>([0.05, 0, 0.02, 0.85, 0.45, 0.68]);
+  const [adminRefs, setAdminRefs] = useState('[]');
+  const [adminExcludes, setAdminExcludes] = useState('[]');
+  const [adminStandpoints, setAdminStandpoints] = useState('[]');
+  const [adminControls, setAdminControls] = useState('[]');
+  const [adminControlTolerance, setAdminControlTolerance] = useState(0.08);
+  const [adminRoute, setAdminRoute] = useState('pre_registered_ply');
+  const [adminNote, setAdminNote] = useState('');
+  const [baselinePick, setBaselinePick] = useState('');
+  const [baselineConfirm, setBaselineConfirm] = useState(false);
+  const [baselineNote, setBaselineNote] = useState('');
   const requestKeyRef = useRef<{ key: string; signature: string } | null>(null);
   const pollTokenRef = useRef(0);
   const precheckTokenRef = useRef(0);
 
   const station = useMemo(() => stations.find((item) => item.id === stationId) ?? null, [stations, stationId]);
+  const occupancyConfig = station?.occupancy ?? null;
+  const occEnabled = Boolean(occupancyConfig?.enabled);
+  const activeBaselineVersion = useMemo(() => {
+    const value = occupancyConfig?.active_baseline_version;
+    return value && typeof value === 'object' ? value : null;
+  }, [occupancyConfig]);
+  const activeThresholds = occupancyConfig?.active_thresholds ?? occupancyConfig?.thresholds ?? null;
+  const occInspectionZone = activeRun?.occupancy?.inspection_zone ?? occupancyConfig?.inspection_zone ?? null;
   const stationCaptures = useMemo(() => captures.filter((item) => item.station_id === stationId), [captures, stationId]);
   const baselineCapture = useMemo(() => captures.find((item) => item.id === baselineId) ?? null, [captures, baselineId]);
   const rescanCapture = useMemo(() => captures.find((item) => item.id === rescanId) ?? null, [captures, rescanId]);
@@ -923,6 +1154,11 @@ export function ChangeInspectionPanel({
     [runs, stationId],
   );
   const activeRegions = activeRun?.regions ?? [];
+  const isOccRun = Boolean(activeRun?.occupancy_mode || activeRun?.occupancy);
+  const occupancyResult = activeRun?.occupancy ?? null;
+  const occCandidates = activeRegions.filter((item) => item.occupancy_candidate || (item.in_inspection_zone && item.kind === 'added' && isOccRun));
+  const occInZoneOther = activeRegions.filter((item) => !occCandidates.includes(item) && item.in_inspection_zone !== false);
+  const occOutside = activeRegions.filter((item) => item.in_inspection_zone === false);
   const selectedRegion = activeRegions.find((item) => item.id === selectedRegionId) ?? null;
   const addedRegions = activeRegions.filter((item) => item.kind === 'added');
   const removedRegions = activeRegions.filter((item) => item.kind === 'removed');
@@ -934,8 +1170,16 @@ export function ChangeInspectionPanel({
   const applyStation = useCallback((nextStation: ChangeStation) => {
     setStationId(nextStation.id);
     const list = captures.filter((item) => item.station_id === nextStation.id);
-    const base = list.find((item) => item.id === nextStation.default_baseline_id) ?? list[0] ?? null;
+    const occ = nextStation.occupancy ?? null;
+    const occVersion = occ?.active_baseline_version && typeof occ.active_baseline_version === 'object' ? occ.active_baseline_version : null;
+    const occBaselineId = occVersion?.capture_id ?? occ?.active_baseline_capture?.id ?? '';
+    const base = list.find((item) => item.id === occBaselineId) ?? list.find((item) => item.id === nextStation.default_baseline_id) ?? list[0] ?? null;
     const resc =
+      (occ?.enabled
+        ? list.find((item) => item.id === 'T1-static-A' && item.id !== base?.id) ??
+          list.find((item) => item.id === nextStation.demo_rescan_ids?.static && item.id !== base?.id) ??
+          list.find((item) => item.id !== base?.id)
+        : null) ??
       list.find((item) => item.id === nextStation.default_rescan_id) ??
       list.find((item) => item.id !== base?.id) ??
       null;
@@ -946,12 +1190,24 @@ export function ChangeInspectionPanel({
       ...(catalog?.default_params ?? {}),
       ...(nextStation.default_params ?? {}),
       ...(nextStation.formal_params ?? {}),
+      ...(occ?.active_thresholds ?? occ?.thresholds ?? {}),
     };
     setVoxelMm(Number(defaults.voxel_mm ?? 20));
     setToleranceMm(Number(defaults.tolerance_mm ?? 60));
     setMinVoxels(Number(defaults.min_voxels ?? 8));
     setRegistrationMode(defaults.registration_mode === 'refine' ? 'refine' : 'pre_registered');
     setVisibilityCheck(defaults.visibility_check !== false);
+    if (occ) {
+      const zone = occ.inspection_zone;
+      setAdminZone(zone && Array.isArray(zone.min) && Array.isArray(zone.max) ? [...zone.min, ...zone.max] : [-0.5, 0, -0.5, 0.5, 0.5, 0.5]);
+      setAdminRefs(JSON.stringify(occ.registration_reference_rois ?? nextStation.registration_reference_rois ?? [], null, 2));
+      setAdminExcludes(JSON.stringify(occ.exclude_rois ?? nextStation.exclude_rois ?? [], null, 2));
+      setAdminStandpoints(JSON.stringify(occ.capture_standpoints ?? [], null, 2));
+      setAdminControls(JSON.stringify(occ.control_points ?? [], null, 2));
+      setAdminControlTolerance(Number(occ.control_point_tolerance_m ?? 0.08));
+      setAdminRoute(String(occ.acquisition_route ?? 'pre_registered_ply'));
+      setAdminNote(String(occ.note ?? ''));
+    }
     setPrecheck(null);
     setFailure(null);
     setProgress(null);
@@ -960,7 +1216,11 @@ export function ChangeInspectionPanel({
 
   useEffect(() => {
     if (!catalog || stationId) return;
-    const preferred = catalog.stations.find((item) => item.id === 'toolbox-station-01') ?? catalog.stations[0];
+    const preferred =
+      catalog.stations.find((item) => item.id === 'toolbox-station-01' && item.occupancy?.enabled) ??
+      catalog.stations.find((item) => item.occupancy?.enabled) ??
+      catalog.stations.find((item) => item.id === 'toolbox-station-01') ??
+      catalog.stations[0];
     if (preferred) applyStation(preferred);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [catalog, stationId]);
@@ -1055,11 +1315,12 @@ export function ChangeInspectionPanel({
 
   useEffect(() => {
     if (!stationId || !baselineId || !rescanId) return;
+    if (occEnabled) return;
     const timer = window.setTimeout(() => {
       void runPrecheck();
     }, 420);
     return () => window.clearTimeout(timer);
-  }, [stationId, baselineId, rescanId, runPrecheck]);
+  }, [stationId, baselineId, rescanId, occEnabled, runPrecheck]);
 
   const handleStart = async () => {
     if (!baselineId || !rescanId || submitting) return;
@@ -1156,6 +1417,218 @@ export function ChangeInspectionPanel({
       });
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleOccStart = async () => {
+    if (!stationId || !rescanId || occBusy || submitting) return;
+    if (!activeBaselineVersion && !occupancyConfig?.active_baseline_capture) {
+      onToast('该工位尚未确认空置基准，请管理员先在工位配置中发布并确认空置基准');
+      return;
+    }
+    setOccBusy(true);
+    setFailure(null);
+    setProgress({ stage: '提交检修区巡检', percent: 3, message: '自动选用该工位当前有效空置基准与阈值版本…' });
+    const requestKey = `occ-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    try {
+      const response = await fetch(`${API}/api/occupancy/inspect`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          station_id: stationId,
+          rescan_capture_id: rescanId,
+          client_request_id: requestKey,
+          voxel_mm: voxelMm,
+          tolerance_mm: toleranceMm,
+          min_voxels: minVoxels,
+          registration_mode: registrationMode,
+          visibility_check: visibilityCheck,
+        }),
+      });
+      if (!response.ok) {
+        let detailPayload: any = null;
+        try {
+          const body = (await response.json()) as { detail?: any };
+          detailPayload = body?.detail;
+        } catch {
+          detailPayload = null;
+        }
+        if (detailPayload && typeof detailPayload === 'object' && Array.isArray(detailPayload.issues)) {
+          setFailure({ stage: detailPayload.stage ?? '校验失败', message: detailPayload.message ?? `HTTP ${response.status}`, issues: detailPayload.issues });
+        } else {
+          setFailure({
+            stage: '接口错误',
+            message: `POST /api/occupancy/inspect 返回 HTTP ${response.status}${detailPayload ? `：${typeof detailPayload === 'string' ? detailPayload : detailPayload.message ?? ''}` : ''}`,
+            issues: [],
+          });
+        }
+        setProgress(null);
+        return;
+      }
+      let run = (await response.json()) as ChangeRunDetail;
+      onRunUpdated(run);
+      setProgress(run.progress ?? null);
+      let guard = 0;
+      while (run.status === 'queued' || run.status === 'running') {
+        guard += 1;
+        if (guard > 1800) break;
+        await new Promise((resolve) => window.setTimeout(resolve, 260));
+        const pollResponse = await fetch(`${API}/api/changes/runs/${run.id}`);
+        if (!pollResponse.ok) continue;
+        run = (await pollResponse.json()) as ChangeRunDetail;
+        onRunUpdated(run);
+        setProgress(run.progress ?? null);
+      }
+      if (run.status === 'completed') {
+        setFailure(null);
+        const occ = run.occupancy;
+        setProgress(run.progress ?? { stage: '完成', percent: 100, message: '检修区巡检完成' });
+        onToast(`检修区巡检完成：${occ?.status ?? '完成'} · 占用候选 ${occ?.occupancy_candidate_count ?? 0} 处 · 需补拍区域 ${occ?.unobserved_areas?.length ?? 0} 处`);
+        const preferred =
+          run.regions.find((item) => item.occupancy_candidate && item.sightline?.status === 'visible') ??
+          run.regions.find((item) => item.occupancy_candidate) ??
+          run.regions.find((item) => item.in_inspection_zone !== false) ??
+          run.regions[0];
+        if (preferred) onSelectRegion(preferred.id);
+        await onRecordsChanged();
+        await onCatalogChanged();
+      } else if (run.status === 'failed') {
+        const occ = run.occupancy;
+        setProgress(run.progress ?? { stage: run.error?.stage, percent: 100, message: run.error?.message ?? '需重扫', failed: true });
+        setFailure({
+          stage: occ?.status ?? run.error?.stage ?? '需重扫',
+          message: run.error?.message ?? '需重扫：请检查采集单位/共同覆盖/固定参考区配准后重新导入',
+          issues: [
+            ...(run.error?.issues ?? []),
+            ...((occ?.reasons ?? []).map((reason) => ({ code: 'occupancy', message: reason }))),
+          ],
+        });
+        onToast(`需重扫：${run.error?.message ?? occ?.status ?? '请查看失败原因'}（本次采集证据已保留）`);
+        await onCatalogChanged();
+      }
+    } catch (error) {
+      setProgress(null);
+      setFailure({ stage: '连接失败', message: `POST /api/occupancy/inspect 未到达后端：${error instanceof Error ? error.message : '网络错误'}`, issues: [] });
+    } finally {
+      setOccBusy(false);
+    }
+  };
+
+  const handleSaveOccupancyConfig = async () => {
+    if (!stationId || adminBusy) return;
+    let refs: any; let excludes: any; let standpoints: any; let controls: any;
+    try {
+      refs = JSON.parse(adminRefs);
+      excludes = JSON.parse(adminExcludes);
+      standpoints = JSON.parse(adminStandpoints);
+      controls = JSON.parse(adminControls);
+    } catch (error) {
+      onToast(`工位配置 JSON 格式无效：${error instanceof Error ? error.message : '解析失败'}`);
+      return;
+    }
+    if (adminZone.length !== 6 || adminZone.some((value) => !Number.isFinite(Number(value)))) {
+      onToast('检修区边界需要 6 个有效数字（xmin ymin zmin xmax ymax zmax）');
+      return;
+    }
+    setAdminBusy(true);
+    try {
+      const response = await fetch(`${API}/api/occupancy/stations/${encodeURIComponent(stationId)}/config`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          enabled: true,
+          inspection_zone: {
+            name: occupancyConfig?.inspection_zone?.name ?? '检修区',
+            min: adminZone.slice(0, 3).map(Number),
+            max: adminZone.slice(3).map(Number),
+          },
+          common_roi: roi,
+          registration_reference_rois: refs,
+          exclude_rois: excludes,
+          capture_standpoints: standpoints,
+          control_points: controls,
+          control_point_tolerance_m: adminControlTolerance,
+          acquisition_route: adminRoute,
+          thresholds: {
+            voxel_mm: voxelMm,
+            tolerance_mm: toleranceMm,
+            min_voxels: minVoxels,
+            registration_mode: registrationMode,
+            visibility_check: visibilityCheck,
+            note: '管理员在检修区配置中保存',
+          },
+          note: adminNote,
+        }),
+      });
+      if (!response.ok) {
+        let detail = '';
+        try {
+          const body = (await response.json()) as { detail?: any };
+          detail = typeof body?.detail === 'string' ? body.detail : body?.detail?.message ?? JSON.stringify(body?.detail ?? '');
+        } catch { detail = ''; }
+        onToast(`工位配置保存失败：HTTP ${response.status}${detail ? `：${detail}` : ''}`);
+        return;
+      }
+      const saved = (await response.json()) as OccupancyStationConfig;
+      onToast(`工位配置已保存 · 阈值版本 ${saved.active_thresholds?.version_id ?? saved.thresholds?.version_id ?? '—'}（旧版本保留在阈值历史中）`);
+      await onCatalogChanged();
+    } catch (error) {
+      onToast(`工位配置保存失败：${error instanceof Error ? error.message : '网络错误'}`);
+    } finally {
+      setAdminBusy(false);
+    }
+  };
+
+  const handlePublishBaseline = async () => {
+    if (!stationId || adminBusy) return;
+    if (!baselinePick) { onToast('请选择作为空置基准的采集'); return; }
+    if (!baselineConfirm) { onToast('更新空置基准需要明确确认：请勾选“我已确认该采集为检修区空置基准”'); return; }
+    setAdminBusy(true);
+    try {
+      const response = await fetch(`${API}/api/occupancy/stations/${encodeURIComponent(stationId)}/baselines`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ capture_id: baselinePick, confirm: true, activate: true, note: baselineNote, confirmed_by: '管理员' }),
+      });
+      if (!response.ok) {
+        let detail = '';
+        try {
+          const body = (await response.json()) as { detail?: any };
+          detail = typeof body?.detail === 'string' ? body.detail : body?.detail?.message ?? JSON.stringify(body?.detail ?? '');
+        } catch { detail = ''; }
+        onToast(`空置基准发布失败：HTTP ${response.status}${detail ? `：${detail}` : ''}`);
+        return;
+      }
+      const saved = (await response.json()) as OccupancyStationConfig;
+      const version = saved.active_baseline_version && typeof saved.active_baseline_version === 'object' ? saved.active_baseline_version : null;
+      setBaselinePick('');
+      setBaselineConfirm(false);
+      setBaselineNote('');
+      if (version?.capture_id) setBaselineId(version.capture_id);
+      onToast(`已发布并确认空置基准版本 ${version?.version_id ?? '—'}（旧版本保留，历史记录可追溯）`);
+      await onCatalogChanged();
+    } catch (error) {
+      onToast(`空置基准发布失败：${error instanceof Error ? error.message : '网络错误'}`);
+    } finally {
+      setAdminBusy(false);
+    }
+  };
+
+  const handleActivateBaseline = async (versionId: string) => {
+    if (!stationId || adminBusy) return;
+    setAdminBusy(true);
+    try {
+      const response = await fetch(`${API}/api/occupancy/stations/${encodeURIComponent(stationId)}/baselines/${encodeURIComponent(versionId)}/activate`, { method: 'POST' });
+      if (!response.ok) { onToast(`切换空置基准失败：HTTP ${response.status}`); return; }
+      const saved = (await response.json()) as OccupancyStationConfig;
+      const version = saved.active_baseline_version && typeof saved.active_baseline_version === 'object' ? saved.active_baseline_version : null;
+      if (version?.capture_id) setBaselineId(version.capture_id);
+      onToast(`当前有效空置基准已切换为 ${versionId}`);
+      await onCatalogChanged();
+    } catch (error) {
+      onToast(`切换空置基准失败：${error instanceof Error ? error.message : '网络错误'}`);
+    } finally {
+      setAdminBusy(false);
     }
   };
 
@@ -1336,6 +1809,32 @@ export function ChangeInspectionPanel({
     );
   };
 
+  const renderRegionRow = (region: ChangeRegion) => (
+    <button
+      key={region.id}
+      type="button"
+      className={`change-region-row ${region.kind} ${selectedRegionId === region.id ? 'active' : ''} ${region.pending_review ? 'pending' : ''} ${region.occupancy_candidate ? 'occupancy-candidate' : ''} ${region.in_inspection_zone === false ? 'outside-zone' : ''}`}
+      onClick={() => onSelectRegion(region.id)}
+      data-region-id={region.id}
+      data-occupancy-candidate={region.occupancy_candidate ? '1' : '0'}
+      data-zone-scope={region.zone_scope ?? ''}
+    >
+      <span className={`change-region-kind ${region.kind}`}>{region.occupancy_candidate ? '区内占用候选' : region.in_inspection_zone === false ? '区外变化' : region.label}</span>
+      <span className="change-region-copy">
+        <b>{region.id.split('-').slice(-1)[0]} · {coordText(region.center_m)} m</b>
+        <small>
+          {region.voxel_count ?? '—'} 体素 · {coordText(region.min_m)} → {coordText(region.max_m)}
+          {region.sightline?.label ? ` · 视线 ${region.sightline.label}` : ''}
+          {region.in_inspection_zone === false ? ' · 检修区外' : ''}
+          {region.pair ? ' · 已确认移位配对' : ''}
+        </small>
+      </span>
+      <span className={`change-review-pill ${occupancyReviewClass(region.review_status, region.pending_review)}`}>
+        {statusTag(region)}
+      </span>
+    </button>
+  );
+
   const registration = activeRun?.registration ?? precheck?.resolved?.registration ?? null;
   const evidence = selectedRegion?.evidence ?? null;
   const baselinePhotos = evidence?.photos_baseline ?? activeRun?.baseline_capture?.photo_refs ?? [];
@@ -1347,8 +1846,8 @@ export function ChangeInspectionPanel({
   return (
     <section className="panel change-panel">
       <div className="panel-head">
-        <div><div className="eyebrow">TWO-PERIOD CHANGE INSPECTION</div><h2>变化巡检</h2></div>
-        <span className="quick-tag">{activeRun?.synthetic || station?.synthetic ? '含合成测试数据' : '真实数据 / 联调'}</span>
+        <div><div className="eyebrow">FIXED-STATION OCCUPANCY PILOT</div><h2>检修区占用巡检</h2></div>
+        <span className="quick-tag">{activeRun?.synthetic || station?.synthetic ? '含合成测试数据' : '真实采集'}</span>
       </div>
 
       <div className="change-row">
@@ -1408,45 +1907,118 @@ export function ChangeInspectionPanel({
         </div>
       )}
 
-      <div className="change-row">
-        <label className="change-field grow">
-          <span>基准期（T0）</span>
-          <select value={baselineId} onChange={(event) => setBaselineId(event.target.value)}>
-            {baselineOptions.length === 0 && <option value="">暂无采集（{station?.real_rescan_pending ? '待补采真实复扫' : '未登记'}）</option>}
-            {baselineOptions.map((item) => (
-              <option key={item.id} value={item.id}>{item.label}{item.synthetic ? ' [合成]' : item.independent_rescan ? ' [独立采集]' : ' [单期/非独立]'}</option>
-            ))}
-          </select>
-        </label>
-        <label className="change-field grow">
-          <span>复扫期</span>
-          <select value={rescanId} onChange={(event) => setRescanId(event.target.value)}>
-            {rescanOptions.length === 0 && <option value="">暂无采集（{station?.real_rescan_pending ? '待补采真实复扫' : '未登记'}）</option>}
-            {rescanOptions.map((item) => (
-              <option key={item.id} value={item.id}>{item.label}{item.synthetic ? ' [合成]' : item.independent_rescan ? ' [独立复扫]' : ' [同一期/非独立]'}</option>
-            ))}
-          </select>
-        </label>
-      </div>
-      {station && Object.entries(station.demo_rescan_ids ?? {}).length > 0 && (
-        <div className="change-demo-buttons">
-          <span>演示复扫：</span>
-          {Object.entries(station.demo_rescan_ids ?? {}).map(([key, captureId]) => (
-            <button
-              key={key}
-              type="button"
-              className={`kind-pill ${rescanId === captureId ? 'active' : ''}`}
-              onClick={() => applyDemoPair(captureId)}
-              title={`选择 ${captureId}`}
-            >
-              {key === 'static' ? 'T1 静止对照（合成）' : key === 'change' ? 'T2 合成移位样例' : key === 'occluded' ? 'T3 遮挡对照（合成）' : key}
-            </button>
-          ))}
+      {station && occEnabled && occupancyConfig && (
+        <div className="change-occupancy-summary" data-occupancy-summary>
+          <div className="change-section-title"><span>工位已配置（系统自动选用）</span><span>{activeBaselineVersion?.version_id ?? '未确认基准'}</span></div>
+          {activeBaselineVersion ? (
+            <small>
+              <b>有效空置基准：</b>{activeBaselineVersion.version_id} · {activeBaselineVersion.label ?? activeBaselineVersion.capture_id}
+              {' '}· 采集时间 {fmtTime(activeBaselineVersion.capture_acquired_at ?? occupancyConfig.active_baseline_capture?.acquired_at)}
+              {' '}· 确认人 {activeBaselineVersion.confirmed_by ?? '—'} · {fmtTime(activeBaselineVersion.confirmed_at)}
+            </small>
+          ) : (
+            <div className="change-pending-rescan" role="status"><b><AlertTriangle size={12} /> 尚未确认空置基准</b><small>请管理员在下述工位配置中选择采集并明确确认发布空置基准版本。</small></div>
+          )}
+          <small>
+            <b>有效阈值：</b>{activeThresholds?.version_id ?? '默认参数'} · 体素 {activeThresholds?.voxel_mm ?? '—'} mm / 容差 {activeThresholds?.tolerance_mm ?? '—'} mm / 最小 {activeThresholds?.min_voxels ?? '—'} 体素 / 配准 {activeThresholds?.registration_mode ?? '—'} / 参考区残差阈值 P90 {activeThresholds?.max_registration_p90_m ?? '—'} m
+            {activeThresholds?.note ? ` · ${activeThresholds.note}` : ''}
+          </small>
+          <small>
+            <b>检修区：</b>{occupancyConfig.inspection_zone ? `[${occupancyConfig.inspection_zone.min.map((v) => Number(v).toFixed(2)).join(', ')}] → [${occupancyConfig.inspection_zone.max.map((v) => Number(v).toFixed(2)).join(', ')}] m` : '未设置'}
+            {' '}· <b>采集路线：</b>{occupancyConfig.route_label ?? occupancyConfig.acquisition_route ?? '—'}
+            {' '}· <b>固定控制点：</b>{(occupancyConfig.control_points ?? []).length} 个（容差 {occupancyConfig.control_point_tolerance_m ?? 0.08} m）
+          </small>
+          <small>{(occupancyConfig.capture_standpoints ?? []).length > 0 ? `采集站位说明：${(occupancyConfig.capture_standpoints ?? []).map((item) => `${item.id ?? ''} ${item.description ?? ''}`).join('；')}` : '采集站位说明未填写'}</small>
         </div>
       )}
 
-      {captureCard(baselineCapture, '基准期')}
-      {captureCard(rescanCapture, '复扫期')}
+      {occEnabled ? (
+        <>
+          <div className="change-row">
+            <label className="change-field grow">
+              <span>本次复扫采集（只选工位、导入或选择本次复扫）</span>
+              <select value={rescanId} onChange={(event) => setRescanId(event.target.value)} data-field="occupancy-rescan">
+                {(occupancyConfig?.captures ?? stationCaptures).filter((item) => item.id !== (activeBaselineVersion?.capture_id ?? occupancyConfig?.active_baseline_capture?.id)).length === 0 && (
+                  <option value="">暂无复扫采集（请在下方导入已配准米制 PLY）</option>
+                )}
+                {(occupancyConfig?.captures ?? stationCaptures)
+                  .filter((item) => item.id !== (activeBaselineVersion?.capture_id ?? occupancyConfig?.active_baseline_capture?.id))
+                  .map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.label}{item.synthetic ? ' [合成]' : item.independent_rescan ? ' [独立采集]' : ''} · {fmtTime(item.acquired_at)}
+                    </option>
+                  ))}
+              </select>
+            </label>
+          </div>
+          {station && Object.entries(station.demo_rescan_ids ?? {}).length > 0 && (
+            <div className="change-demo-buttons">
+              <span>联调对照轮次（合成，非实测）：</span>
+              {Object.entries(station.demo_rescan_ids ?? {}).map(([key, captureId]) => (
+                <button
+                  key={key}
+                  type="button"
+                  className={`kind-pill ${rescanId === captureId ? 'active' : ''}`}
+                  onClick={() => applyDemoPair(captureId)}
+                  title={`选择 ${captureId}`}
+                >
+                  {{
+                    static: '空置对照',
+                    change: '占用对照（区内）',
+                    occluded: '遮挡对照',
+                    removed: '移除对照',
+                    outside_zone: '区域外对照',
+                    unit_mismatch: '单位错误（需重扫）',
+                    bad_registration: '配准失败（需重扫）',
+                  }[key] ?? key}
+                </button>
+              ))}
+            </div>
+          )}
+        </>
+      ) : (
+        <>
+          <div className="change-row">
+            <label className="change-field grow">
+              <span>基准期（T0）</span>
+              <select value={baselineId} onChange={(event) => setBaselineId(event.target.value)}>
+                {baselineOptions.length === 0 && <option value="">暂无采集（{station?.real_rescan_pending ? '待补采真实复扫' : '未登记'}）</option>}
+                {baselineOptions.map((item) => (
+                  <option key={item.id} value={item.id}>{item.label}{item.synthetic ? ' [合成]' : item.independent_rescan ? ' [独立采集]' : ' [单期/非独立]'}</option>
+                ))}
+              </select>
+            </label>
+            <label className="change-field grow">
+              <span>复扫期</span>
+              <select value={rescanId} onChange={(event) => setRescanId(event.target.value)}>
+                {rescanOptions.length === 0 && <option value="">暂无采集（{station?.real_rescan_pending ? '待补采真实复扫' : '未登记'}）</option>}
+                {rescanOptions.map((item) => (
+                  <option key={item.id} value={item.id}>{item.label}{item.synthetic ? ' [合成]' : item.independent_rescan ? ' [独立复扫]' : ' [同一期/非独立]'}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+          {station && Object.entries(station.demo_rescan_ids ?? {}).length > 0 && (
+            <div className="change-demo-buttons">
+              <span>演示复扫：</span>
+              {Object.entries(station.demo_rescan_ids ?? {}).map(([key, captureId]) => (
+                <button
+                  key={key}
+                  type="button"
+                  className={`kind-pill ${rescanId === captureId ? 'active' : ''}`}
+                  onClick={() => applyDemoPair(captureId)}
+                  title={`选择 ${captureId}`}
+                >
+                  {key === 'static' ? 'T1 静止对照（合成）' : key === 'change' ? 'T2 合成移位样例' : key === 'occluded' ? 'T3 遮挡对照（合成）' : key}
+                </button>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+
+      {captureCard(occEnabled ? (occupancyConfig?.active_baseline_capture ?? baselineCapture) : baselineCapture, occEnabled ? '空置基准（自动）' : '基准期')}
+      {captureCard(rescanCapture, occEnabled ? '本次复扫' : '复扫期')}
 
       <div className="change-view-buttons">
         {(['baseline', 'rescan', 'overlay'] as ChangeViewMode[]).map((item) => (
@@ -1461,6 +2033,8 @@ export function ChangeInspectionPanel({
         ))}
       </div>
 
+      <details className="change-advanced" open={advancedOpen} onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}>
+        <summary>高级设置（体素大小 / 容差 / 配准模式 / 共同范围；点云单位在导入表单，VGGT 参数在“独立演示”入口）</summary>
       <div className="change-config-grid">
         <label><span>体素大小 mm</span><input type="number" min={2} step={1} value={voxelMm} onChange={(event) => setVoxelMm(Number(event.target.value))} /></label>
         <label><span>距离容差 mm</span><input type="number" min={5} step={5} value={toleranceMm} onChange={(event) => setToleranceMm(Number(event.target.value))} /></label>
@@ -1494,15 +2068,41 @@ export function ChangeInspectionPanel({
         <input type="checkbox" checked={visibilityCheck} onChange={(event) => setVisibilityCheck(event.target.checked)} />
         启用相机视野 / 遮挡可见性检查（仅一期可见或遮挡区域进入“待复核”）
       </label>
+        {occEnabled ? (
+          <div className="change-actions">
+            <button type="button" className="tool-button" disabled={submitting || busy} onClick={() => void handleStart()}>
+              {submitting ? <LoaderCircle size={14} className="spin" /> : <Layers3 size={14} />}通用两期比对（独立演示/高级）
+            </button>
+            <small className="muted">日常巡检请直接点下方“开始检修区巡检”，系统自动选用当前有效空置基准与阈值。</small>
+          </div>
+        ) : null}
+      </details>
 
-      <div className="change-actions">
-        <button type="button" className="tool-button" disabled={checking || submitting} onClick={() => void runPrecheck()}>
-          {checking ? <LoaderCircle size={13} className="spin" /> : <RefreshCw size={13} />}检查采集信息
-        </button>
-        <button type="button" className="primary-action" disabled={submitting || busy || !baselineId || !rescanId || baselineId === rescanId} onClick={() => void handleStart()}>
-          {submitting ? <><LoaderCircle size={14} className="spin" />两期比对中…</> : <><Layers3 size={14} />开始两期比对</>}
-        </button>
-      </div>
+      {occEnabled ? (
+        <div className="change-actions">
+          <button type="button" className="tool-button" disabled={checking || submitting || occBusy} onClick={() => void runPrecheck()}>
+            {checking ? <LoaderCircle size={13} className="spin" /> : <RefreshCw size={13} />}检查采集信息
+          </button>
+          <button
+            type="button"
+            className="primary-action"
+            disabled={occBusy || submitting || busy || !stationId || !rescanId}
+            onClick={() => void handleOccStart()}
+            data-action="start-occupancy"
+          >
+            {occBusy ? <><LoaderCircle size={14} className="spin" />检修区巡检中…</> : <><Layers3 size={14} />开始检修区巡检</>}
+          </button>
+        </div>
+      ) : (
+        <div className="change-actions">
+          <button type="button" className="tool-button" disabled={checking || submitting} onClick={() => void runPrecheck()}>
+            {checking ? <LoaderCircle size={13} className="spin" /> : <RefreshCw size={13} />}检查采集信息
+          </button>
+          <button type="button" className="primary-action" disabled={submitting || busy || !baselineId || !rescanId || baselineId === rescanId} onClick={() => void handleStart()}>
+            {submitting ? <><LoaderCircle size={14} className="spin" />两期比对中…</> : <><Layers3 size={14} />开始两期比对</>}
+          </button>
+        </div>
+      )}
 
       {precheck && !submitting && (
         <div className={`change-precheck ${precheck.ok ? 'ok' : 'bad'}`}>
@@ -1589,7 +2189,12 @@ export function ChangeInspectionPanel({
                 </span>
                 <span className="change-history-copy">
                   <b>{run.baseline_capture_id} → {run.rescan_capture_id}</b>
-                  <small>{fmtTime(run.created_at)} · 新增 {run.summary?.added_count ?? '—'} / 消失 {run.summary?.removed_count ?? '—'} · {run.id.slice(-6)} · {run.comparison_label ?? run.summary?.comparison_label ?? (run.synthetic ? '合成移位样例' : '—')}</small>
+                  <small>
+                    {fmtTime(run.created_at)} · {run.occupancy_mode
+                      ? `${run.occupancy_status ?? run.summary?.occupancy_status ?? '检修区巡检'} · 占用候选 ${run.summary?.occupancy_candidate_count ?? run.occupancy_candidate_count ?? 0} · 基准 ${run.baseline_version ?? run.summary?.baseline_version ?? '—'} / 阈值 ${run.threshold_version ?? run.summary?.threshold_version ?? '—'}`
+                      : `新增 ${run.summary?.added_count ?? '—'} / 消失 ${run.summary?.removed_count ?? '—'} · ${run.comparison_label ?? run.summary?.comparison_label ?? (run.synthetic ? '合成移位样例' : '—')}`}
+                    {' '}· {run.id.slice(-6)}
+                  </small>
                 </span>
                 <ChevronRight size={13} />
               </button>
@@ -1601,9 +2206,52 @@ export function ChangeInspectionPanel({
       {activeRun && (
         <div className="change-result">
           <div className="change-section-title">
-            <span>比对结果 · {activeRun.id}</span>
-            <span className={`change-tag ${activeRun.synthetic ? 'synthetic' : 'real'}`}>{activeComparison}</span>
+            <span>{isOccRun ? '检修区巡检结果' : '比对结果'} · {activeRun.id}</span>
+            <span className={`change-tag ${activeRun.synthetic ? 'synthetic' : 'real'}`}>{isOccRun ? (occupancyResult?.status ?? activeRun.occupancy_status ?? '检修区巡检') : activeComparison}</span>
           </div>
+          {isOccRun && (
+            <div className={`change-occupancy-result ${occupancyResult?.status === '配准失败' || occupancyResult?.need_rescan ? 'failed' : ''}`} data-occupancy-status={occupancyResult?.status ?? activeRun.occupancy_status ?? ''}>
+              <div className="change-occupancy-status">
+                <span className={`occ-status-pill ${occupancyResult?.status === '检出占用候选' ? 'candidate' : occupancyResult?.status === '观测不足' ? 'insufficient' : occupancyResult?.status === '配准失败' ? 'failed' : 'empty'}`}>
+                  {occupancyResult?.status ?? activeRun.occupancy_status ?? '—'}
+                </span>
+                {(occupancyResult?.need_rescan || activeRun.occupancy_status === '配准失败') && <span className="occ-warning-pill"><AlertTriangle size={12} />需重扫</span>}
+                {occupancyResult?.need_retake && <span className="occ-warning-pill">需补拍</span>}
+              </div>
+              <div className="change-occupancy-metrics">
+                <span>检出占用候选 {occupancyResult?.occupancy_candidate_count ?? occCandidates.length}</span>
+                <span>区外变化 {occupancyResult?.outside_change_count ?? occOutside.length}</span>
+                <span>区内移除 {occupancyResult?.removed_in_zone_count ?? 0}</span>
+                <span>已观测 {occupancyResult?.observed_ratio != null ? `${(Number(occupancyResult.observed_ratio) * 100).toFixed(0)}%` : '—'}</span>
+                <span>未观测 {occupancyResult?.unobserved_ratio != null ? `${(Number(occupancyResult.unobserved_ratio) * 100).toFixed(0)}%` : '—'}</span>
+                <span>需补拍区域 {(occupancyResult?.unobserved_areas ?? []).length}</span>
+              </div>
+              {(occupancyResult?.reasons ?? []).length > 0 && (
+                <ul className="change-occupancy-reasons">
+                  {(occupancyResult?.reasons ?? []).map((reason, index) => <li key={`occ-reason-${index}`}>{reason}</li>)}
+                </ul>
+              )}
+              {(occupancyResult?.unobserved_areas ?? []).length > 0 && (
+                <div className="change-pending-note">
+                  <AlertTriangle size={13} />
+                  <span>
+                    需补拍区域：
+                    {(occupancyResult?.unobserved_areas ?? []).map((area) => `${area.name}（${area.voxels} 体素，中心 ${coordText(area.center_m)}）`).join('；')}
+                    {' '}· 未观测区域不计为空置。
+                  </span>
+                </div>
+              )}
+              <div className="change-occupancy-facts">
+                <small><b>工位 / 采集：</b>{activeRun.station?.name ?? occupancyResult?.station_name ?? activeRun.station_id} · 本次采集时间 {fmtTime(occupancyResult?.rescan_acquired_at ?? activeRun.rescan_capture?.acquired_at)} · 设备 {occupancyResult?.rescan_device_type ?? activeRun.rescan_capture?.device_type ?? '—'} · 来源 {occupancyResult?.rescan_source ?? activeRun.rescan_capture?.source ?? '—'}</small>
+                <small><b>采集路线：</b>{occupancyResult?.acquisition_route_label ?? occupancyResult?.rescan_route_label ?? '—'} · 站位 {occupancyResult?.rescan_standpoint ?? activeRun.rescan_capture?.standpoint ?? '—'}</small>
+                <small><b>空置基准版本：</b>{activeRun.baseline_version ?? occupancyResult?.baseline_version_id ?? '—'} · 采集 {occupancyResult?.baseline_capture_id ?? activeRun.baseline_capture_id} · {fmtTime(occupancyResult?.baseline_acquired_at ?? activeRun.baseline_capture?.acquired_at)}</small>
+                <small><b>阈值版本：</b>{activeRun.threshold_version ?? occupancyResult?.threshold_version ?? '—'} · 体素 {occupancyResult?.thresholds?.voxel_mm ?? activeRun.params?.voxel_mm} mm / 容差 {occupancyResult?.thresholds?.tolerance_mm ?? activeRun.params?.tolerance_mm} mm / 最小 {occupancyResult?.thresholds?.min_voxels ?? activeRun.params?.min_voxels} 体素</small>
+                <small><b>固定参考区配准：</b>{(occupancyResult?.registration?.quality ?? registration?.quality) === 'ok' ? '通过' : '未通过/需重扫'} · 残差 P90 {Number(occupancyResult?.registration?.p90_m ?? registration?.residuals?.p90_m ?? 0).toFixed(4)} m（阈值 {occupancyResult?.registration?.max_p90_m ?? registration?.quality_threshold_p90_m ?? '—'} m）</small>
+                <small><b>控制点：</b>{occupancyResult?.control_point_check?.configured ? (occupancyResult.control_point_check.ok ? `通过（最大最近表面距离 ${occupancyResult.control_point_check.max_residual_m} m / 容差 ${occupancyResult.control_point_check.tolerance_m} m）` : `未通过（最大 ${occupancyResult.control_point_check.max_residual_m} m / 容差 ${occupancyResult.control_point_check.tolerance_m} m）`) : '未配置（phone→VGGT 路线建议配置固定控制点）'}</small>
+                <small><b>视线/遮挡证据：</b>{occupancyResult?.sightline_method ?? '—'} · 未观测区域不作为空置依据</small>
+              </div>
+            </div>
+          )}
           <div className="change-result-meta">
             <small>{activeRun.label} · {fmtTime(activeRun.created_at)}</small>
             <small><b>比对类型：</b>{activeComparison} · 工位编号 {activeRun.station_id} · 是否独立复扫：{activeRun.independent_rescan ? '是（独立复扫）' : '否'}</small>
@@ -1622,11 +2270,23 @@ export function ChangeInspectionPanel({
             {registration?.note && <small className="muted">{registration.note}</small>}
           </div>
           <div className="change-summary-chips">
-            <span className="chip added">新增候选 {activeRun.summary?.added_count ?? addedRegions.length}</span>
-            <span className="chip removed">消失候选 {activeRun.summary?.removed_count ?? removedRegions.length}</span>
-            <span className="chip pending">待复核 {activeRun.summary?.pending_count ?? activeRegions.filter((item) => item.pending_review).length}</span>
-            <span className="chip">参数 {activeRun.params?.voxel_mm} mm / {activeRun.params?.tolerance_mm} mm / {activeRun.params?.min_voxels}</span>
-            <span className="chip">类型 {activeComparison}</span>
+            {isOccRun ? (
+              <>
+                <span className="chip added">检出占用候选 {occupancyResult?.occupancy_candidate_count ?? occCandidates.length}</span>
+                <span className="chip removed">区外变化 {occupancyResult?.outside_change_count ?? occOutside.length}</span>
+                <span className="chip">空置基准 {activeRun.baseline_version ?? occupancyResult?.baseline_version_id ?? '—'}</span>
+                <span className="chip">阈值 {activeRun.threshold_version ?? occupancyResult?.threshold_version ?? '—'}</span>
+                <span className="chip">参数 {activeRun.params?.voxel_mm ?? occupancyResult?.thresholds?.voxel_mm} mm / {activeRun.params?.tolerance_mm ?? occupancyResult?.thresholds?.tolerance_mm} mm / {activeRun.params?.min_voxels ?? occupancyResult?.thresholds?.min_voxels}</span>
+              </>
+            ) : (
+              <>
+                <span className="chip added">新增候选 {activeRun.summary?.added_count ?? addedRegions.length}</span>
+                <span className="chip removed">消失候选 {activeRun.summary?.removed_count ?? removedRegions.length}</span>
+                <span className="chip pending">待复核 {activeRun.summary?.pending_count ?? activeRegions.filter((item) => item.pending_review).length}</span>
+                <span className="chip">参数 {activeRun.params?.voxel_mm} mm / {activeRun.params?.tolerance_mm} mm / {activeRun.params?.min_voxels}</span>
+                <span className="chip">类型 {activeComparison}</span>
+              </>
+            )}
             {activeRun.changes_ply_url && (
               <a className="chip link" href={`${API}${activeRun.changes_ply_url}`} target="_blank" rel="noreferrer">changes.ply</a>
             )}
@@ -1634,7 +2294,7 @@ export function ChangeInspectionPanel({
               <a className="chip link" href={`${API}${activeRun.preview_url}`} target="_blank" rel="noreferrer">预览页</a>
             )}
           </div>
-          {activeRun.status === 'completed' && (
+          {activeRun.status === 'completed' && !isOccRun && (
             <div className="change-calibration">
               {calibration ? (
                 <small>
@@ -1660,37 +2320,45 @@ export function ChangeInspectionPanel({
             </div>
           )}
           {activeRun.regions.length === 0 && activeRun.status === 'completed' && (
-            <div className="change-empty">当前参数下未产生候选变化区域（静止复扫 0 误报，或可放宽参数后重试）。</div>
+            <div className="change-empty">
+              {isOccRun
+                ? `${occupancyResult?.status ?? '已观测范围内未发现占用'}：检修区在当前已观测范围内未检出占用候选${(occupancyResult?.unobserved_areas ?? []).length ? '（存在需补拍区域）' : ''}。`
+                : '当前参数下未产生候选变化区域（静止复扫 0 误报，或可放宽参数后重试）。'}
+            </div>
           )}
-          <div className="change-region-list">
-            {activeRun.regions.map((region) => (
-              <button
-                key={region.id}
-                type="button"
-                className={`change-region-row ${region.kind} ${selectedRegionId === region.id ? 'active' : ''} ${region.pending_review ? 'pending' : ''}`}
-                onClick={() => onSelectRegion(region.id)}
-                data-region-id={region.id}
-              >
-                <span className={`change-region-kind ${region.kind}`}>{region.label}</span>
-                <span className="change-region-copy">
-                  <b>{region.id.split('-').slice(-1)[0]} · {coordText(region.center_m)} m</b>
-                  <small>{region.voxel_count ?? '—'} 体素 · {coordText(region.min_m)} → {coordText(region.max_m)}{region.pair ? ' · 已确认移位配对' : ''}</small>
-                </span>
-                <span className={`change-review-pill ${region.review_status === '确认变化' ? 'confirmed' : region.review_status === '判为误报' ? 'false-positive' : region.pending_review ? 'pending' : 'open'}`}>
-                  {statusTag(region)}
-                </span>
-              </button>
-            ))}
-          </div>
+          {isOccRun ? (
+            <>
+              <div className="change-section-title"><span>检修区占用候选（优先显示）</span><span>{occCandidates.length} 处</span></div>
+              <div className="change-region-list">
+                {occCandidates.map(renderRegionRow)}
+              </div>
+              {occInZoneOther.length > 0 && (
+                <>
+                  <div className="change-section-title"><span>检修区内其他变化 / 移除</span><span>{occInZoneOther.length} 处</span></div>
+                  <div className="change-region-list">{occInZoneOther.map(renderRegionRow)}</div>
+                </>
+              )}
+              {occOutside.length > 0 && (
+                <div className="change-outside-section" data-outside-changes>
+                  <div className="change-section-title"><span>检修区外变化（仅三维对照，不计入检修区告警）</span><span>{occOutside.length} 处</span></div>
+                  <div className="change-region-list">{occOutside.map(renderRegionRow)}</div>
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="change-region-list">
+              {activeRun.regions.map(renderRegionRow)}
+            </div>
+          )}
 
           {selectedRegion && (
             <div className="change-region-detail">
               <div className="change-region-title">
                 <div>
-                  <span className={`change-region-kind ${selectedRegion.kind}`}>{selectedRegion.label}</span>
+                  <span className={`change-region-kind ${selectedRegion.kind}`}>{selectedRegion.occupancy_candidate ? '区内占用候选' : selectedRegion.in_inspection_zone === false ? '区外变化' : selectedRegion.label}</span>
                   <b>{selectedRegion.id}</b>
                 </div>
-                <span className={`change-review-pill ${selectedRegion.review_status === '确认变化' ? 'confirmed' : selectedRegion.review_status === '判为误报' ? 'false-positive' : selectedRegion.pending_review ? 'pending' : 'open'}`}>
+                <span className={`change-review-pill ${occupancyReviewClass(selectedRegion.review_status, selectedRegion.pending_review)}`}>
                   {statusTag(selectedRegion)}
                 </span>
               </div>
@@ -1714,6 +2382,25 @@ export function ChangeInspectionPanel({
                       : '—'}
                   </b>
                 </div>
+                <div>
+                  <span>检修区 / 位置属性</span>
+                  <b>
+                    {selectedRegion.in_inspection_zone === false ? '检修区外（仅三维对照，不进入告警列表）' : selectedRegion.in_inspection_zone ? '检修区内（占用告警列表）' : '—'}
+                    {' '}· 区域边界 {coordText(selectedRegion.min_m)} → {coordText(selectedRegion.max_m)} m · 来源 {activeRun.rescan_capture?.source ?? '—'} · 时间 {fmtTime(activeRun.rescan_capture?.acquired_at)}
+                  </b>
+                </div>
+                {isOccRun && (
+                  <div>
+                    <span>视线 / 遮挡判断</span>
+                    <b>
+                      {selectedRegion.sightline?.label ?? '—'}
+                      {selectedRegion.sightline?.observed_fraction != null ? ` · 可见采样比 ${(Number(selectedRegion.sightline.observed_fraction) * 100).toFixed(0)}%` : ''}
+                      {selectedRegion.sightline?.foreground_fraction != null && Number(selectedRegion.sightline.foreground_fraction) > 0 ? ` · 前景遮挡比 ${(Number(selectedRegion.sightline.foreground_fraction) * 100).toFixed(0)}%` : ''}
+                      {selectedRegion.sightline?.method ? ` · 方法 ${selectedRegion.sightline.method}` : ''}
+                      {selectedRegion.recommended_review ? ` · 建议 ${selectedRegion.recommended_review}` : ''}
+                    </b>
+                  </div>
+                )}
                 <div><span>复核状态</span><b>{selectedRegion.review_status}{selectedRegion.reviewed_at ? ` · ${fmtTime(selectedRegion.reviewed_at)}` : ''}</b></div>
                 {selectedRegion.record_id && (
                   <div>
@@ -1726,12 +2413,28 @@ export function ChangeInspectionPanel({
               </div>
 
               <div className="change-review-actions">
-                <button type="button" className={`change-review-button confirm ${selectedRegion.review_status === '确认变化' ? 'active' : ''}`} disabled={reviewBusy} onClick={() => void handleReview('确认变化')}>
-                  <Check size={13} />确认变化
-                </button>
-                <button type="button" className={`change-review-button false ${selectedRegion.review_status === '判为误报' ? 'active' : ''}`} disabled={reviewBusy} onClick={() => void handleReview('判为误报')}>
-                  <X size={13} />判为误报
-                </button>
+                {isOccRun ? (
+                  <>
+                    <button type="button" className={`change-review-button confirm ${selectedRegion.review_status === '确认占用' ? 'active' : ''}`} disabled={reviewBusy} onClick={() => void handleReview('确认占用')}>
+                      <Check size={13} />确认占用
+                    </button>
+                    <button type="button" className={`change-review-button false ${selectedRegion.review_status === '判为误报' ? 'active' : ''}`} disabled={reviewBusy} onClick={() => void handleReview('判为误报')}>
+                      <X size={13} />判为误报
+                    </button>
+                    <button type="button" className={`change-review-button retake ${selectedRegion.review_status === '需补拍' ? 'active' : ''}`} disabled={reviewBusy} onClick={() => void handleReview('需补拍')}>
+                      <AlertTriangle size={13} />需补拍
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button type="button" className={`change-review-button confirm ${selectedRegion.review_status === '确认变化' ? 'active' : ''}`} disabled={reviewBusy} onClick={() => void handleReview('确认变化')}>
+                      <Check size={13} />确认变化
+                    </button>
+                    <button type="button" className={`change-review-button false ${selectedRegion.review_status === '判为误报' ? 'active' : ''}`} disabled={reviewBusy} onClick={() => void handleReview('判为误报')}>
+                      <X size={13} />判为误报
+                    </button>
+                  </>
+                )}
                 <button type="button" className={`change-review-button open ${selectedRegion.review_status === '待复核' ? 'active' : ''}`} disabled={reviewBusy} onClick={() => void handleReview('待复核')}>
                   <Clock size={13} />待复核
                 </button>
@@ -1806,7 +2509,7 @@ export function ChangeInspectionPanel({
       )}
 
       <details className="change-upload">
-        <summary><Upload size={13} />导入已配准米制 PLY（单期采集登记）</summary>
+        <summary><Upload size={13} />导入本次复扫 / 采集登记（已配准米制 PLY；保留原图与来源）</summary>
         <form
           onSubmit={(event) => {
             event.preventDefault();
@@ -1831,16 +2534,26 @@ export function ChangeInspectionPanel({
             <label><span>标签</span><input name="label" placeholder="例如 T2 现场复扫" required /></label>
             <label><span>采集时间</span><input name="acquired_at" placeholder="默认当前时间" /></label>
             <label><span>数据来源</span><input name="source" placeholder="现场真实采集 / 合成改名" /></label>
-            <label><span>设备类型</span><input name="device_type" placeholder="LiDAR / RGB-D / 手机照片+VGGT" /></label>
+            <label><span>设备类型</span><input name="device_type" placeholder="LiDAR / RGB-D / 手机多视角照片+VGGT" /></label>
+            <label><span>采集路线</span>
+              <select name="route" defaultValue="pre_registered_ply">
+                <option value="pre_registered_ply">已配准米制 PLY（直接导入）</option>
+                <option value="lidar">现场 LiDAR 采集</option>
+                <option value="photo_vggt">手机/多视角照片 → 每期独立 VGGT → 固定控制点统一坐标与尺度</option>
+              </select>
+            </label>
+            <label><span>采集站位（可空）</span><input name="standpoint" placeholder="例如 S1" /></label>
             <label><span>采集批次号</span><input name="acquisition_id" placeholder="独立复扫需填写独立批次号" /></label>
             <label><span>坐标系</span><input name="coordinate_system" placeholder="默认使用工位坐标系" /></label>
             <label><span>单位</span><input name="units" defaultValue="m" /></label>
           </div>
           <div className="change-upload-row">
-            <label className="change-checkline"><input type="checkbox" name="synthetic" value="true" />标记为合成移位样例</label>
+            <label className="change-checkline"><input type="checkbox" name="synthetic" value="true" />标记为合成测试数据（非实测复扫）</label>
             <label className="change-checkline"><input type="checkbox" name="independent_rescan" value="true" />标记为独立复扫（真实独立采集）</label>
+            <label className="change-checkline" title="仍会登记本次采集作为证据，但检修区巡检会显示需重扫"><input type="checkbox" name="allow_non_metric" value="true" />单位非米制时仍登记为证据（巡检时需重扫）</label>
             <input type="file" name="file" accept=".ply" required />
           </div>
+          <small className="muted">手机照片路线：每次采集需用该次照片独立运行 VGGT 建图，不得复用同一批照片；再用工位固定控制点校验共同坐标与尺度后导出米制 PLY。（VGGT 调节见顶部“独立演示”入口）</small>
           <div className="change-upload-row">
             <label className="change-field grow"><span>现场证据照片（可多选，保留原图）</span><input type="file" name="photo_files" accept="image/png,image/jpeg,image/webp" multiple /></label>
           </div>
@@ -1851,6 +2564,116 @@ export function ChangeInspectionPanel({
           {uploadError && <div className="change-failure" role="alert"><p>{uploadError}</p><small>原始 PLY 文件已保留在 data/changes/uploads。</small></div>}
         </form>
       </details>
+
+      {station && occupancyConfig && (
+        <details className="change-admin" data-admin-config>
+          <summary>工位配置（管理员一次性设置：检修区 / 参考区 / 站位 / 控制点 / 阈值 / 空置基准）</summary>
+          <div className="change-admin-section">
+            <div className="change-section-title"><span>检修区边界（工位米制坐标，m）</span><span>移动物品不参与配准参考</span></div>
+            <div className="change-roi-grid">
+              {['xmin', 'ymin', 'zmin', 'xmax', 'ymax', 'zmax'].map((axis, index) => (
+                <label key={`zone-${axis}`}>
+                  <span>{axis}</span>
+                  <input
+                    type="number"
+                    step={0.05}
+                    value={adminZone[index] ?? 0}
+                    onChange={(event) => {
+                      const next = [...adminZone];
+                      next[index] = Number(event.target.value);
+                      setAdminZone(next);
+                    }}
+                  />
+                </label>
+              ))}
+            </div>
+            <div className="change-config-grid">
+              <label><span>采集路线</span>
+                <select value={adminRoute} onChange={(event) => setAdminRoute(event.target.value)}>
+                  <option value="pre_registered_ply">已配准米制 PLY（直接导入）</option>
+                  <option value="lidar">现场 LiDAR 采集</option>
+                  <option value="photo_vggt">手机/多视角照片 → 每期独立 VGGT → 固定控制点统一坐标与尺度</option>
+                </select>
+              </label>
+              <label><span>控制点容差 m</span><input type="number" min={0.001} max={2} step={0.01} value={adminControlTolerance} onChange={(event) => setAdminControlTolerance(Number(event.target.value))} /></label>
+              <label className="grow"><span>工位配置备注</span><input value={adminNote} onChange={(event) => setAdminNote(event.target.value)} /></label>
+            </div>
+            <details>
+              <summary>固定配准参考区（JSON，墙面/地面/固定支架；至少 1 个）</summary>
+              <textarea rows={4} value={adminRefs} onChange={(event) => setAdminRefs(event.target.value)} spellCheck={false} />
+            </details>
+            <details>
+              <summary>配准排除区（JSON，检修区自动追加为排除区）</summary>
+              <textarea rows={3} value={adminExcludes} onChange={(event) => setAdminExcludes(event.target.value)} spellCheck={false} />
+            </details>
+            <details>
+              <summary>采集站位说明（JSON）</summary>
+              <textarea rows={3} value={adminStandpoints} onChange={(event) => setAdminStandpoints(event.target.value)} spellCheck={false} />
+            </details>
+            <details>
+              <summary>固定控制点（JSON，phone→VGGT 路线用于校验共同坐标与尺度）</summary>
+              <textarea rows={3} value={adminControls} onChange={(event) => setAdminControls(event.target.value)} spellCheck={false} />
+            </details>
+            <div className="change-actions">
+              <button type="button" className="primary-action" disabled={adminBusy} onClick={() => void handleSaveOccupancyConfig()} data-action="save-station-config">
+                {adminBusy ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />}保存工位配置与阈值版本（共用上方高级设置参数）
+              </button>
+            </div>
+            <small className="muted">保存阈值会生成新的 TV-xxxx 版本并保留旧版本；空置基准更新必须明确确认并保留旧版本，历史运行仍可追溯当时使用的基准与阈值。</small>
+          </div>
+
+          <div className="change-admin-section">
+            <div className="change-section-title"><span>空置基准版本</span><span>已确认 {occupancyConfig.baseline_versions?.length ?? 0} 个版本</span></div>
+            <div className="change-row">
+              <label className="change-field grow"><span>选择作为空置基准的采集</span>
+                <select value={baselinePick} data-field="baseline-pick" onChange={(event) => setBaselinePick(event.target.value)}>
+                  <option value="">请选择采集（需管理员确认后发布）</option>
+                  {(occupancyConfig.captures ?? stationCaptures).map((item) => (
+                    <option key={item.id} value={item.id}>{item.label} · {item.id}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="change-field grow"><span>基准说明（可空）</span><input value={baselineNote} onChange={(event) => setBaselineNote(event.target.value)} /></label>
+            </div>
+            <label className="change-checkline">
+              <input type="checkbox" checked={baselineConfirm} onChange={(event) => setBaselineConfirm(event.target.checked)} />
+              我已确认该采集为检修区空置基准（发布后成为新的 BV-xxxx 版本，旧版本保留）
+            </label>
+            <div className="change-actions">
+              <button type="button" className="tool-button" disabled={adminBusy || !baselinePick || !baselineConfirm} onClick={() => void handlePublishBaseline()} data-action="publish-baseline">
+                <Check size={13} />确认并发布空置基准版本
+              </button>
+            </div>
+            <div className="change-baseline-list">
+              {(occupancyConfig.baseline_versions ?? []).length === 0 && <small className="muted">尚未发布空置基准版本。</small>}
+              {(occupancyConfig.baseline_versions ?? []).map((version) => (
+                <div key={version.version_id} className={`change-baseline-row ${version.version_id === activeBaselineVersion?.version_id ? 'active' : ''}`}>
+                  <b>{version.version_id}</b>
+                  <small>{version.label ?? version.capture_id} · 采集 {fmtTime(version.capture_acquired_at)} · 确认人 {version.confirmed_by ?? '—'} · {fmtTime(version.confirmed_at)}</small>
+                  <small>确认空置：{version.confirmed_empty ? '是' : '否'} · 来源 {version.capture_source ?? '—'}{version.note ? ` · ${version.note}` : ''}</small>
+                  {version.version_id === activeBaselineVersion?.version_id ? (
+                    <span className="change-tag real">当前有效</span>
+                  ) : (
+                    <button type="button" className="tool-button" disabled={adminBusy} onClick={() => void handleActivateBaseline(version.version_id)}>设为当前基准</button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="change-admin-section">
+            <div className="change-section-title"><span>阈值历史版本</span><span>当前 {activeThresholds?.version_id ?? '—'}</span></div>
+            {(occupancyConfig.threshold_history ?? []).length === 0 && <small className="muted">暂无阈值历史（尚未保存过工位阈值）。</small>}
+            {(occupancyConfig.threshold_history ?? []).map((item) => (
+              <small key={`tv-${item.version_id ?? item.version}`} className="change-threshold-row">
+                <b>{item.version_id ?? `TV-${item.version ?? 0}`}</b> · 体素 {item.voxel_mm} mm / 容差 {item.tolerance_mm} mm / 最小 {item.min_voxels} 体素 / 配准 {item.registration_mode} · P90 阈值 {item.max_registration_p90_m} m {item.note ? `· ${item.note}` : ''}
+              </small>
+            ))}
+          </div>
+        </details>
+      )}
+
+      <small className="muted change-demo-entry-note">独立演示入口（顶部导航“独立演示”）：IRIS 单期场景、VGGT 重建对照、双视角与齿轮台架；上述合成轮次仅用于软件联调，不代表现场检出率/误报/精度。</small>
     </section>
   );
 }

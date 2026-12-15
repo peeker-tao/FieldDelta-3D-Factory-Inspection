@@ -43,7 +43,9 @@ class CDP:
         params = message.get("params", {})
         if method == "Runtime.exceptionThrown":
             details = params.get("exceptionDetails", {})
-            text = details.get("exception", {}).get("description") or details.get("text")
+            text = details.get("exception", {}).get("description") or details.get(
+                "text"
+            )
             self.exceptions.append(str(text))
         elif method == "Runtime.consoleAPICalled" and params.get("type") == "error":
             self.console_errors.append(
@@ -66,7 +68,9 @@ class CDP:
     def call(self, method: str, params: dict | None = None):
         self.next_id += 1
         request_id = self.next_id
-        self.ws.send(json.dumps({"id": request_id, "method": method, "params": params or {}}))
+        self.ws.send(
+            json.dumps({"id": request_id, "method": method, "params": params or {}})
+        )
         while True:
             message = json.loads(self.ws.recv())
             if message.get("id") == request_id:
@@ -147,7 +151,9 @@ def get_ws_url(timeout: float = 20.0) -> str:
     deadline = time.time() + timeout
     while time.time() < deadline:
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/json/list", timeout=2) as response:
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{PORT}/json/list", timeout=2
+            ) as response:
                 targets = json.loads(response.read().decode("utf-8"))
             for target in targets:
                 if target.get("type") == "page":
@@ -236,14 +242,12 @@ def change_state(cdp: CDP) -> dict:
 
 
 def click_text(cdp: CDP, selector: str, text: str) -> None:
-    clicked = cdp.evaluate(
-        f"""(() => {{
+    clicked = cdp.evaluate(f"""(() => {{
           const b = [...document.querySelectorAll({json.dumps(selector)})].find(x => (x.textContent || '').includes({json.dumps(text)}));
           if (!b) return false;
           b.click();
           return true;
-        }})()"""
-    )
+        }})()""")
     if not clicked:
         raise RuntimeError(f"找不到按钮：{selector} / {text}")
 
@@ -254,24 +258,27 @@ def wait_idle(cdp: CDP, timeout: float = 25.0) -> dict:
     while time.time() < deadline:
         state = change_state(cdp)
         submitting = (state.get("primaryText") or "").find("两期比对中") >= 0
-        done_progress = (state.get("progressStage") or "") in ("完成", "比对完成") or "100%" in (state.get("progressPercent") or "")
+        done_progress = (state.get("progressStage") or "") in (
+            "完成",
+            "比对完成",
+        ) or "100%" in (state.get("progressPercent") or "")
         if not submitting and (done_progress or state.get("failure")):
             return state
         time.sleep(0.25)
     state = change_state(cdp)
-    raise TimeoutError(f"等待比对完成超时：{state.get('primaryText')} / {state.get('progress')}")
+    raise TimeoutError(
+        f"等待比对完成超时：{state.get('primaryText')} / {state.get('progress')}"
+    )
 
 
 def run_and_wait(cdp: CDP, expected_rescan: str, timeout: float = 40.0) -> dict:
     # Select rescan capture via the quick demo button matching expected capture id.
-    demo = cdp.evaluate(
-        f"""(() => {{
+    demo = cdp.evaluate(f"""(() => {{
           const b = [...document.querySelectorAll('.change-demo-buttons button')].find(x => (x.title || '').includes({json.dumps(expected_rescan)}));
           if (!b) return false;
           b.click();
           return true;
-        }})()"""
-    )
+        }})()""")
     if not demo:
         raise RuntimeError(f"找不到演示复扫按钮：{expected_rescan}")
     cdp.wait_js(
@@ -346,14 +353,12 @@ def wait_clouds_loaded(cdp: CDP, timeout: float = 30.0) -> None:
 
 def select_region_row(cdp: CDP, region_id: str) -> dict:
     before = change_state(cdp)
-    clicked = cdp.evaluate(
-        f"""(() => {{
+    clicked = cdp.evaluate(f"""(() => {{
           const row = document.querySelector('.change-region-row[data-region-id={json.dumps(region_id)}]');
           if (!row) return false;
           row.click();
           return true;
-        }})()"""
-    )
+        }})()""")
     if not clicked:
         raise RuntimeError(f"找不到候选区域行：{region_id}")
     cdp.wait_js(
@@ -413,14 +418,12 @@ def main() -> int:
             "页面/单期场景加载",
         )
         # Keep baseline single-period entry facts before switching modes.
-        single_entry = cdp.evaluate(
-            """({
+        single_entry = cdp.evaluate("""({
               navItems: [...document.querySelectorAll('.nav-item')].map((b) => b.textContent.trim().replace(/\\s+/g, ' ')),
               hasScene: Boolean(document.querySelector('[data-camera]')),
               hasGearPanel: Boolean(document.querySelector('.gear-panel')),
               hasVggtPanel: Boolean(document.querySelector('.vggt-filter-panel')),
-            })"""
-        )
+            })""")
         report["checks"]["single_period_entry"] = single_entry
 
         # ---------------- Change inspection entry ----------------
@@ -437,11 +440,26 @@ def main() -> int:
             "station_note": initial.get("stationNote"),
             "capture_cards": initial.get("captureCards"),
             "pending_rescan": initial.get("pendingRescan"),
-            "has_station_id_in_cards": all("工位编号" in (card or "") for card in (initial.get("captureCards") or [])),
-            "has_source_in_cards": all("数据来源" in (card or "") for card in (initial.get("captureCards") or [])),
-            "has_acquired_at_in_cards": all("采集时间" in (card or "") for card in (initial.get("captureCards") or [])),
-            "has_independent_rescan_in_cards": all("是否独立复扫" in (card or "") for card in (initial.get("captureCards") or [])),
-            "t2_labelled_synthetic_shift": not any("真实变化样例" in (card or "") for card in (initial.get("captureCards") or [])),
+            "has_station_id_in_cards": all(
+                "工位编号" in (card or "")
+                for card in (initial.get("captureCards") or [])
+            ),
+            "has_source_in_cards": all(
+                "数据来源" in (card or "")
+                for card in (initial.get("captureCards") or [])
+            ),
+            "has_acquired_at_in_cards": all(
+                "采集时间" in (card or "")
+                for card in (initial.get("captureCards") or [])
+            ),
+            "has_independent_rescan_in_cards": all(
+                "是否独立复扫" in (card or "")
+                for card in (initial.get("captureCards") or [])
+            ),
+            "t2_labelled_synthetic_shift": not any(
+                "真实变化样例" in (card or "")
+                for card in (initial.get("captureCards") or [])
+            ),
         }
         if not all(
             report["checks"]["source_labels_initial"][key]
@@ -453,7 +471,9 @@ def main() -> int:
                 "t2_labelled_synthetic_shift",
             )
         ):
-            raise RuntimeError(f"采集卡片数据来源标注不完整：{report['checks']['source_labels_initial']}")
+            raise RuntimeError(
+                f"采集卡片数据来源标注不完整：{report['checks']['source_labels_initial']}"
+            )
         report["screenshots"].append(cdp.screenshot("01_change_entry_overlay.png"))
 
         # ---------------- T1 static rescan: 0 false alarms ----------------
@@ -481,8 +501,12 @@ def main() -> int:
                 f"(async () => await (await fetch('/api/changes/runs/{run_id_t1}')).json())()"
             )
             report["checks"]["t1_static_rescan"]["run_id"] = run_id_t1
-            report["checks"]["t1_static_rescan"]["duration_ms"] = detail_t1.get("summary", {}).get("duration_ms")
-            report["checks"]["t1_static_rescan"]["registration"] = detail_t1.get("registration")
+            report["checks"]["t1_static_rescan"]["duration_ms"] = detail_t1.get(
+                "summary", {}
+            ).get("duration_ms")
+            report["checks"]["t1_static_rescan"]["registration"] = detail_t1.get(
+                "registration"
+            )
             report["checks"]["t1_static_rescan"]["summary"] = detail_t1.get("summary")
         report["screenshots"].append(cdp.screenshot("02_t1_static_no_false_alarm.png"))
 
@@ -503,14 +527,20 @@ def main() -> int:
         catalog_after_calibration = cdp.evaluate(
             "(async () => await (await fetch('/api/changes/catalog')).json())()"
         )
-        toolbox_after = next(item for item in catalog_after_calibration["stations"] if item["id"] == "toolbox-station-01")
+        toolbox_after = next(
+            item
+            for item in catalog_after_calibration["stations"]
+            if item["id"] == "toolbox-station-01"
+        )
         report["checks"]["t1_threshold_calibration"] = {
             "button_label": threshold_save_state.get("calibration"),
             "toast": threshold_save_state.get("toast"),
             "formal_params": toolbox_after.get("formal_params"),
             "threshold_calibration": toolbox_after.get("threshold_calibration"),
         }
-        if not toolbox_after.get("formal_params") or not toolbox_after.get("threshold_calibration"):
+        if not toolbox_after.get("formal_params") or not toolbox_after.get(
+            "threshold_calibration"
+        ):
             raise RuntimeError("T0→T1 正式阈值未保存到工位注册表")
         report["screenshots"].append(cdp.screenshot("02b_t1_formal_thresholds.png"))
 
@@ -521,8 +551,12 @@ def main() -> int:
         detail_t2 = cdp.evaluate(
             f"(async () => await (await fetch('/api/changes/runs/{run_id_t2}')).json())()"
         )
-        added_t2 = next(item for item in detail_t2["regions"] if item["kind"] == "added")
-        removed_t2 = next(item for item in detail_t2["regions"] if item["kind"] == "removed")
+        added_t2 = next(
+            item for item in detail_t2["regions"] if item["kind"] == "added"
+        )
+        removed_t2 = next(
+            item for item in detail_t2["regions"] if item["kind"] == "removed"
+        )
         report["checks"]["t2_moved_toolbox"] = {
             "run_id": run_id_t2,
             "comparison": detail_t2.get("comparison"),
@@ -534,8 +568,12 @@ def main() -> int:
                 "mode": detail_t2["registration"].get("mode"),
                 "quality": detail_t2["registration"].get("quality"),
                 "p90_m": detail_t2["registration"].get("residuals", {}).get("p90_m"),
-                "median_m": detail_t2["registration"].get("residuals", {}).get("median_m"),
-                "threshold_p90_m": detail_t2["registration"].get("quality_threshold_p90_m"),
+                "median_m": detail_t2["registration"]
+                .get("residuals", {})
+                .get("median_m"),
+                "threshold_p90_m": detail_t2["registration"].get(
+                    "quality_threshold_p90_m"
+                ),
                 "note": detail_t2["registration"].get("note"),
             },
             "regions": [
@@ -565,26 +603,44 @@ def main() -> int:
             "focus_card": t2_final.get("focusCard"),
         }
         report["screenshots"].append(cdp.screenshot("03_t2_change_overlay.png"))
-        report["checks"]["t2_moved_toolbox"]["comparison_chip"] = t2_final.get("comparisonChip")
+        report["checks"]["t2_moved_toolbox"]["comparison_chip"] = t2_final.get(
+            "comparisonChip"
+        )
         report["checks"]["t2_moved_toolbox"]["result_meta"] = t2_final.get("resultMeta")
         report["checks"]["t2_moved_toolbox"]["region_click_evidence"] = None
         if (detail_t2.get("comparison") or {}).get("label") != "合成移位样例":
-            raise RuntimeError(f"T2 合成移位样例标注错误：{detail_t2.get('comparison')}")
+            raise RuntimeError(
+                f"T2 合成移位样例标注错误：{detail_t2.get('comparison')}"
+            )
         if detail_t2.get("independent_rescan") is not False:
             raise RuntimeError("合成样例不应被标为独立复扫")
         t2_meta = t2_final.get("resultMeta") or ""
-        for needle in ("比对类型：合成移位样例", "工位编号", "是否独立复扫", "基准期：", "复扫期："):
+        for needle in (
+            "比对类型：合成移位样例",
+            "工位编号",
+            "是否独立复扫",
+            "基准期：",
+            "复扫期：",
+        ):
             if needle not in t2_meta:
                 raise RuntimeError(f"T2 结果栏缺少数据来源字段 {needle}：{t2_meta}")
 
         # Export the same-view before/after/overlay evidence images of the added region.
         evidence = added_t2["evidence"]
         report["comparison_images"] = {
-            "baseline": download(evidence["baseline_image_url"], "comparison_baseline.png"),
+            "baseline": download(
+                evidence["baseline_image_url"], "comparison_baseline.png"
+            ),
             "rescan": download(evidence["rescan_image_url"], "comparison_rescan.png"),
-            "overlay": download(evidence["overlay_image_url"], "comparison_overlay.png"),
-            "photos_baseline": download(evidence["photos_baseline"][0]["url"], "comparison_photo_baseline.png"),
-            "photos_rescan": download(evidence["photos_rescan"][0]["url"], "comparison_photo_rescan.png"),
+            "overlay": download(
+                evidence["overlay_image_url"], "comparison_overlay.png"
+            ),
+            "photos_baseline": download(
+                evidence["photos_baseline"][0]["url"], "comparison_photo_baseline.png"
+            ),
+            "photos_rescan": download(
+                evidence["photos_rescan"][0]["url"], "comparison_photo_rescan.png"
+            ),
         }
 
         # Click region rows -> focus camera bbox + evidence bar. Auto-selection already
@@ -624,7 +680,11 @@ def main() -> int:
         # View switch keeps identical camera position/zoom.
         time.sleep(0.4)
         view_cameras = {}
-        for key, label in (("baseline", "基准期"), ("rescan", "复扫期"), ("overlay", "变化叠加")):
+        for key, label in (
+            ("baseline", "基准期"),
+            ("rescan", "复扫期"),
+            ("overlay", "变化叠加"),
+        ):
             click_text(cdp, ".change-view-switch .layer-button", label)
             cdp.wait_js(
                 f"document.querySelector('.change-scene-host')?.dataset?.changeView === {json.dumps(key)}",
@@ -633,11 +693,16 @@ def main() -> int:
             )
             time.sleep(0.3)
             current = change_state(cdp)
-            view_cameras[key] = {"camera": current.get("camera"), "target": current.get("target")}
+            view_cameras[key] = {
+                "camera": current.get("camera"),
+                "target": current.get("target"),
+            }
         report["checks"]["view_switch_same_camera"] = {
             "views": view_cameras,
-            "camera_identical": len({item["camera"] for item in view_cameras.values()}) == 1,
-            "target_identical": len({item["target"] for item in view_cameras.values()}) == 1,
+            "camera_identical": len({item["camera"] for item in view_cameras.values()})
+            == 1,
+            "target_identical": len({item["target"] for item in view_cameras.values()})
+            == 1,
         }
         if not report["checks"]["view_switch_same_camera"]["camera_identical"]:
             raise RuntimeError(f"切换视图后相机角度/缩放发生变化：{view_cameras}")
@@ -677,18 +742,18 @@ def main() -> int:
 
         select_region_row(cdp, added_t2["id"])
         wait_detail(cdp, added_t2["id"])
-        has_pair_row = cdp.evaluate("Boolean(document.querySelector('.change-pair-row select'))")
+        has_pair_row = cdp.evaluate(
+            "Boolean(document.querySelector('.change-pair-row select'))"
+        )
         if has_pair_row:
-            pair_selected = cdp.evaluate(
-                f"""(() => {{
+            pair_selected = cdp.evaluate(f"""(() => {{
                   const select = document.querySelector('.change-pair-row select');
                   if (!select) return false;
                   const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
                   setter.call(select, {json.dumps(removed_t2['id'])});
                   select.dispatchEvent(new Event('change', {{ bubbles: true }}));
                   return select.value === {json.dumps(removed_t2['id'])};
-                }})()"""
-            )
+                }})()""")
             if not pair_selected:
                 raise RuntimeError("无法选择移位配对目标区域")
             cdp.wait_js(
@@ -718,11 +783,20 @@ def main() -> int:
             "paired_box": paired_state.get("pairText"),
             "pairs": pair_detail.get("pairs"),
             "regions_review": [
-                {"id": item["id"], "kind": item["kind"], "review_status": item["review_status"], "pair": item.get("pair")}
+                {
+                    "id": item["id"],
+                    "kind": item["kind"],
+                    "review_status": item["review_status"],
+                    "pair": item.get("pair"),
+                }
                 for item in pair_detail["regions"]
             ],
             "record_reviews": [
-                {"id": item["device_id"], "status": item["status"], "review_status": item["review_status"]}
+                {
+                    "id": item["device_id"],
+                    "status": item["status"],
+                    "review_status": item["review_status"],
+                }
                 for item in cdp.evaluate(
                     "(async () => (await (await fetch('/api/inspections')).json()).filter((r) => r.details?.layer === 'change'))()"
                 )
@@ -731,7 +805,9 @@ def main() -> int:
         report["screenshots"].append(cdp.screenshot("05_t2_review_and_pair.png"))
 
         # Same data + params resubmit must reuse run and not duplicate history/records.
-        runs_before = cdp.evaluate("(async () => await (await fetch('/api/changes/runs')).json())()")
+        runs_before = cdp.evaluate(
+            "(async () => await (await fetch('/api/changes/runs')).json())()"
+        )
         inspections_before = cdp.evaluate(
             "(async () => (await (await fetch('/api/inspections')).json()).filter((r) => r.details?.layer === 'change').length)()"
         )
@@ -746,7 +822,9 @@ def main() -> int:
         wait_idle(cdp, 30)
         time.sleep(0.4)
         resubmit_state = change_state(cdp)
-        runs_after = cdp.evaluate("(async () => await (await fetch('/api/changes/runs')).json())()")
+        runs_after = cdp.evaluate(
+            "(async () => await (await fetch('/api/changes/runs')).json())()"
+        )
         inspections_after = cdp.evaluate(
             "(async () => (await (await fetch('/api/inspections')).json()).filter((r) => r.details?.layer === 'change').length)()"
         )
@@ -761,8 +839,12 @@ def main() -> int:
             "history_after": resubmit_state.get("history"),
             "toast": resubmit_state.get("toast"),
         }
-        if resubmit_state.get("resultId") != run_id_t2 or len(runs_after) != len(runs_before):
-            raise RuntimeError(f"重复提交产生了重复历史：{report['checks']['idempotent_resubmit']}")
+        if resubmit_state.get("resultId") != run_id_t2 or len(runs_after) != len(
+            runs_before
+        ):
+            raise RuntimeError(
+                f"重复提交产生了重复历史：{report['checks']['idempotent_resubmit']}"
+            )
 
         # ---------------- T3 occluded contrast: pending review ----------------
         t3 = run_and_wait(cdp, "T3-occluded-B")
@@ -780,7 +862,9 @@ def main() -> int:
         detail_t3 = cdp.evaluate(
             f"(async () => await (await fetch('/api/changes/runs/{run_id_t3}')).json())()"
         )
-        added_t3 = next(item for item in detail_t3["regions"] if item["kind"] == "added")
+        added_t3 = next(
+            item for item in detail_t3["regions"] if item["kind"] == "added"
+        )
         select_region_row(cdp, added_t3["id"])
         cdp.wait_js(
             "Boolean(document.querySelector('.change-pending-note')?.textContent?.includes('遮挡'))",
@@ -804,8 +888,7 @@ def main() -> int:
         report["screenshots"].append(cdp.screenshot("06_t3_occluded_pending.png"))
 
         # ---------------- History reopen via run list and via inspection record ----------------
-        reopened_history = cdp.evaluate(
-            f"""(() => {{
+        reopened_history = cdp.evaluate(f"""(() => {{
               const suffix = {json.dumps(run_id_t2[-6:])};
               const row = [...document.querySelectorAll('.change-history-row')].find(
                 (r) => (r.textContent || '').includes(suffix) && (r.textContent || '').includes('完成')
@@ -813,8 +896,7 @@ def main() -> int:
               if (!row) return false;
               row.click();
               return true;
-            }})()"""
-        )
+            }})()""")
         if not reopened_history:
             raise RuntimeError("历史列表中找不到 T2-moved-B 运行")
         cdp.wait_js(
@@ -835,14 +917,12 @@ def main() -> int:
         report["screenshots"].append(cdp.screenshot("07_history_reopen.png"))
 
         # Reopen from inspection record list (left rail).
-        reopened_record = cdp.evaluate(
-            f"""(() => {{
+        reopened_record = cdp.evaluate(f"""(() => {{
               const row = [...document.querySelectorAll('.alert-row')].find((r) => (r.textContent || '').includes({json.dumps(removed_t2['id'])}));
               if (!row) return false;
               row.click();
               return true;
-            }})()"""
-        )
+            }})()""")
         if not reopened_record:
             raise RuntimeError(f"巡检查记录列表中找不到区域记录 {removed_t2['id']}")
         cdp.wait_js(
@@ -866,8 +946,7 @@ def main() -> int:
 
         # ---------------- Failed run shows stage/reason and preserves raw data ----------------
         bad_roi = ["10", "10", "10", "11", "11", "11"]
-        cdp.evaluate(
-            f"""(() => {{
+        cdp.evaluate(f"""(() => {{
               const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
               const inputs = [...document.querySelectorAll('.change-roi-grid input')];
               const values = {json.dumps(bad_roi)};
@@ -876,8 +955,7 @@ def main() -> int:
                 input.dispatchEvent(new Event('input', {{ bubbles: true }}));
               }});
               return inputs.length;
-            }})()"""
-        )
+            }})()""")
         time.sleep(0.6)
         click_text(cdp, ".change-actions button.primary-action", "开始两期比对")
         cdp.wait_js(
@@ -885,8 +963,7 @@ def main() -> int:
             20,
             "失败原因显示",
         )
-        failure_state = cdp.evaluate(
-            """(() => {
+        failure_state = cdp.evaluate("""(() => {
               const box = document.querySelector('.change-failure');
               return {
                 text: box?.textContent?.trim().replace(/\\s+/g, ' ') ?? null,
@@ -895,9 +972,10 @@ def main() -> int:
                 primaryText: document.querySelector('.change-actions button.primary-action')?.textContent?.trim().replace(/\\s+/g, ' ') ?? null,
                 history: [...document.querySelectorAll('.change-history-row')].map((r) => r.textContent.trim().replace(/\\s+/g, ' ')),
               };
-            })()"""
-        )
-        if not failure_state.get("rawKeptNote") or "共同范围覆盖检查" not in (failure_state.get("text") or ""):
+            })()""")
+        if not failure_state.get("rawKeptNote") or "共同范围覆盖检查" not in (
+            failure_state.get("text") or ""
+        ):
             raise RuntimeError(f"失败原因/原始数据保留提示不完整：{failure_state}")
         failed_records = cdp.evaluate(
             "(async () => (await (await fetch('/api/inspections')).json()).filter((r) => r.details?.layer === 'change').length)()"
@@ -908,18 +986,14 @@ def main() -> int:
 
         # ---------------- Same-period geometry labels & pending real station ----------------
         def set_station(value: str) -> bool:
-            return bool(
-                cdp.evaluate(
-                    f"""(() => {{
+            return bool(cdp.evaluate(f"""(() => {{
                       const select = document.querySelectorAll('.change-row select')[0];
                       if (!select) return false;
                       const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
                       setter.call(select, {json.dumps(value)});
                       select.dispatchEvent(new Event('change', {{ bubbles: true }}));
                       return select.value === {json.dumps(value)};
-                    }})()"""
-                )
-            )
+                    }})()"""))
 
         if not set_station("iris2-zoneA-valve"):
             raise RuntimeError("无法切换到真实单期工位 iris2-zoneA-valve")
@@ -945,14 +1019,22 @@ def main() -> int:
             "precheck": iris_state.get("precheck"),
             "station_note": iris_state.get("stationNote"),
             "capture_cards": iris_state.get("captureCards"),
-            "has_same_period_label": "同一期几何对照" in (iris_state.get("precheck") or ""),
-            "has_pending_real_rescan": "待补采真实复扫" in (iris_state.get("stationNote") or ""),
+            "has_same_period_label": "同一期几何对照"
+            in (iris_state.get("precheck") or ""),
+            "has_pending_real_rescan": "待补采真实复扫"
+            in (iris_state.get("stationNote") or ""),
         }
         if "同一期几何对照" not in (iris_state.get("precheck") or ""):
-            raise RuntimeError(f"真实单期 LiDAR/VGGT 未标为同一期几何对照：{iris_state.get('precheck')}")
+            raise RuntimeError(
+                f"真实单期 LiDAR/VGGT 未标为同一期几何对照：{iris_state.get('precheck')}"
+            )
         if "待补采真实复扫" not in (iris_state.get("stationNote") or ""):
-            raise RuntimeError(f"真实工位未显示待补采真实复扫：{iris_state.get('stationNote')}")
-        report["screenshots"].append(cdp.screenshot("10_same_period_geometry_label.png"))
+            raise RuntimeError(
+                f"真实工位未显示待补采真实复扫：{iris_state.get('stationNote')}"
+            )
+        report["screenshots"].append(
+            cdp.screenshot("10_same_period_geometry_label.png")
+        )
 
         if not set_station("real-station-01"):
             raise RuntimeError("无法切换到待补采真实工位 real-station-01")
@@ -1002,8 +1084,7 @@ def main() -> int:
             15,
             "切回实时巡检单期页面",
         )
-        inspect_state = cdp.evaluate(
-            """({
+        inspect_state = cdp.evaluate("""({
               navItems: [...document.querySelectorAll('.nav-item')].map((b) => b.textContent.trim().replace(/\\s+/g, ' ')),
               sceneChip: document.querySelector('.scene-id-chip')?.textContent?.trim() ?? null,
               hasScene: Boolean(document.querySelector('[data-camera]')),
@@ -1011,14 +1092,17 @@ def main() -> int:
               vggtPanel: Boolean(document.querySelector('.vggt-filter-panel')),
               records: document.querySelectorAll('.alert-row').length,
               cameraData: document.querySelector('[data-camera]')?.dataset?.layer ?? null,
-            })"""
-        )
+            })""")
         report["checks"]["single_period_still_works"] = inspect_state
         report["screenshots"].append(cdp.screenshot("09_single_period_entry_kept.png"))
-        report["screenshots"].append(cdp.screenshot("12_single_period_entry_kept_final.png"))
+        report["screenshots"].append(
+            cdp.screenshot("12_single_period_entry_kept_final.png")
+        )
 
         # Record/DB summary for acceptance.
-        inspections = cdp.evaluate("(async () => await (await fetch('/api/inspections')).json())()")
+        inspections = cdp.evaluate(
+            "(async () => await (await fetch('/api/inspections')).json())()"
+        )
         change_records = [
             {
                 "id": row["id"],
@@ -1051,14 +1135,32 @@ def main() -> int:
         (OUT_DIR / "acceptance_result.json").write_text(
             json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
         )
-        print(json.dumps({"ok": report["ok"], "console_errors": cdp.console_errors, "exceptions": cdp.exceptions, "failed_responses": cdp.failed_responses}, ensure_ascii=False))
+        print(
+            json.dumps(
+                {
+                    "ok": report["ok"],
+                    "console_errors": cdp.console_errors,
+                    "exceptions": cdp.exceptions,
+                    "failed_responses": cdp.failed_responses,
+                },
+                ensure_ascii=False,
+            )
+        )
         print("screenshots:", report["screenshots"])
         print("comparison:", report.get("comparison_images"))
-        print("t1 duration_ms:", report["checks"]["t1_static_rescan"].get("duration_ms"))
+        print(
+            "t1 duration_ms:", report["checks"]["t1_static_rescan"].get("duration_ms")
+        )
         print("t1 calibration:", report["checks"]["t1_threshold_calibration"])
         print("t2 comparison:", report["checks"]["t2_moved_toolbox"].get("comparison"))
         print("t2 summary:", report["checks"]["t2_moved_toolbox"].get("summary"))
-        print("t2 regions:", [(r["id"], r["kind"], r["center_m"], r["voxel_count"]) for r in report["checks"]["t2_moved_toolbox"]["regions"]])
+        print(
+            "t2 regions:",
+            [
+                (r["id"], r["kind"], r["center_m"], r["voxel_count"])
+                for r in report["checks"]["t2_moved_toolbox"]["regions"]
+            ],
+        )
         print("t2 review:", report["checks"]["review_and_pair"]["regions_review"])
         print("t2 pairs:", report["checks"]["review_and_pair"]["pairs"])
         print("idempotent:", report["checks"]["idempotent_resubmit"])
@@ -1066,9 +1168,25 @@ def main() -> int:
         print("history:", report["checks"]["history_reopen"])
         print("record reopen:", report["checks"]["record_reopen"])
         print("same-period label:", report["checks"].get("same_period_geometry_label"))
-        print("pending real station:", {k: v for k, v in (report["checks"].get("pending_real_station_ui") or {}).items() if k != "station_note"})
+        print(
+            "pending real station:",
+            {
+                k: v
+                for k, v in (
+                    report["checks"].get("pending_real_station_ui") or {}
+                ).items()
+                if k != "station_note"
+            },
+        )
         print("failure ui:", report["checks"].get("failed_run_reason_ui"))
-        print("records:", {k: v for k, v in report["checks"]["records_summary"].items() if k != "change_records"})
+        print(
+            "records:",
+            {
+                k: v
+                for k, v in report["checks"]["records_summary"].items()
+                if k != "change_records"
+            },
+        )
         return 0 if report["ok"] else 2
     finally:
         if cdp is not None:

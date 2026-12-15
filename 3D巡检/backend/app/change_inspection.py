@@ -24,7 +24,9 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import sys
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
@@ -42,6 +44,7 @@ UPLOADS_DIR = CHANGES_DIR / "uploads"
 PHOTOS_DIR = CHANGES_DIR / "photos"
 RUNS_DIR = CHANGES_DIR / "runs"
 REGISTRY_PATH = CHANGES_DIR / "registry.json"
+_REGISTRY_LOCK = threading.RLock()
 EVIDENCE_ROOT = DATA_DIR / "evidence" / "changes"
 
 ENGINE_VERSION = 1
@@ -98,7 +101,9 @@ def comparison_classification(
     baseline = baseline or {}
     rescan = rescan or {}
     station = station or {}
-    synthetic = bool(station.get("synthetic") or baseline.get("synthetic") or rescan.get("synthetic"))
+    synthetic = bool(
+        station.get("synthetic") or baseline.get("synthetic") or rescan.get("synthetic")
+    )
     if synthetic:
         return {
             "kind": COMPARISON_SYNTHETIC,
@@ -116,13 +121,23 @@ def comparison_classification(
         and (not station.get("id") or baseline.get("station_id") == station.get("id"))
     )
     rescan_independent = bool(rescan.get("independent_rescan"))
-    baseline_acq = baseline.get("acquisition_id") or baseline.get("same_period_group") or baseline.get("acquired_at")
-    rescan_acq = rescan.get("acquisition_id") or rescan.get("same_period_group") or rescan.get("acquired_at")
+    baseline_acq = (
+        baseline.get("acquisition_id")
+        or baseline.get("same_period_group")
+        or baseline.get("acquired_at")
+    )
+    rescan_acq = (
+        rescan.get("acquisition_id")
+        or rescan.get("same_period_group")
+        or rescan.get("acquired_at")
+    )
     different_acquisition = True
     if baseline_acq and rescan_acq:
         different_acquisition = str(baseline_acq) != str(rescan_acq)
     if baseline.get("acquisition_id") and rescan.get("acquisition_id"):
-        different_acquisition = baseline.get("acquisition_id") != rescan.get("acquisition_id")
+        different_acquisition = baseline.get("acquisition_id") != rescan.get(
+            "acquisition_id"
+        )
     if baseline.get("point_cloud") and rescan.get("point_cloud"):
         if str(baseline.get("point_cloud")) == str(rescan.get("point_cloud")):
             different_acquisition = False
@@ -152,7 +167,9 @@ def comparison_classification(
         "is_field_two_period": False,
         "is_same_period_comparison": True,
         "independent_rescan": False,
-        "note": "同一期几何对照：" + "、".join(reasons) + "；仅用于几何/重建对照，不能作为现场双期变化验收。",
+        "note": "同一期几何对照："
+        + "、".join(reasons)
+        + "；仅用于几何/重建对照，不能作为现场双期变化验收。",
     }
 
 
@@ -211,28 +228,56 @@ def load_ply(path: Path) -> tuple[np.ndarray, np.ndarray]:
 
 
 def ensure_dirs() -> None:
-    for directory in (CHANGES_DIR, STATIONS_DIR, UPLOADS_DIR, PHOTOS_DIR, RUNS_DIR, EVIDENCE_ROOT):
+    for directory in (
+        CHANGES_DIR,
+        STATIONS_DIR,
+        UPLOADS_DIR,
+        PHOTOS_DIR,
+        RUNS_DIR,
+        EVIDENCE_ROOT,
+    ):
         directory.mkdir(parents=True, exist_ok=True)
 
 
 def load_registry() -> dict[str, Any]:
-    ensure_dirs()
-    if not REGISTRY_PATH.is_file():
-        return {"generated_at": None, "note": "", "stations": [], "captures": []}
-    try:
-        payload = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {"generated_at": None, "note": "", "stations": [], "captures": []}
-    payload.setdefault("stations", [])
-    payload.setdefault("captures", [])
-    return payload
+    with _REGISTRY_LOCK:
+        ensure_dirs()
+        if not REGISTRY_PATH.is_file():
+            return {"generated_at": None, "note": "", "stations": [], "captures": []}
+        payload = None
+        for attempt in range(4):
+            try:
+                payload = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
+                break
+            except (OSError, ValueError):
+                if attempt < 3:
+                    time.sleep(0.03)
+        if not isinstance(payload, dict):
+            return {"generated_at": None, "note": "", "stations": [], "captures": []}
+        payload.setdefault("stations", [])
+        payload.setdefault("captures", [])
+        return payload
 
 
 def save_registry(registry: dict[str, Any]) -> None:
-    ensure_dirs()
-    REGISTRY_PATH.write_text(
-        json.dumps(registry, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    with _REGISTRY_LOCK:
+        ensure_dirs()
+        text = json.dumps(registry, ensure_ascii=False, indent=2)
+        temp_path = REGISTRY_PATH.with_name(
+            f"{REGISTRY_PATH.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+        )
+        temp_path.write_text(text, encoding="utf-8")
+        for attempt in range(8):
+            try:
+                os.replace(temp_path, REGISTRY_PATH)
+                return
+            except PermissionError:
+                if attempt < 7:
+                    time.sleep(0.04)
+                    continue
+                REGISTRY_PATH.write_text(text, encoding="utf-8")
+                temp_path.unlink(missing_ok=True)
+                return
 
 
 def _resolve_data_file(relative: str | Path, *, must_exist: bool = True) -> Path:
@@ -259,13 +304,17 @@ def _relative(path: Path) -> str:
     return str(resolved)
 
 
-def _station_public(station: dict[str, Any], registry: dict[str, Any] | None = None) -> dict[str, Any]:
+def _station_public(
+    station: dict[str, Any], registry: dict[str, Any] | None = None
+) -> dict[str, Any]:
     data = json.loads(json.dumps(station, ensure_ascii=False))
     data.setdefault("synthetic", False)
     data.setdefault("units", "m")
     source_registry = registry if registry is not None else load_registry()
     station_captures = [
-        item for item in source_registry.get("captures", []) if item.get("station_id") == data.get("id")
+        item
+        for item in source_registry.get("captures", [])
+        if item.get("station_id") == data.get("id")
     ]
     independent = [
         item
@@ -292,7 +341,9 @@ def _station_public(station: dict[str, Any], registry: dict[str, Any] | None = N
     return data
 
 
-def _capture_public(capture: dict[str, Any], station: dict[str, Any] | None = None) -> dict[str, Any]:
+def _capture_public(
+    capture: dict[str, Any], station: dict[str, Any] | None = None
+) -> dict[str, Any]:
     data = json.loads(json.dumps(capture, ensure_ascii=False))
     path = None
     try:
@@ -315,24 +366,46 @@ def _capture_public(capture: dict[str, Any], station: dict[str, Any] | None = No
             continue
     data["photo_refs"] = photos
     data["cloud_url"] = f"/api/changes/captures/{data.get('id')}/cloud"
-    data["station_synthetic"] = bool((station or {}).get("synthetic", data.get("synthetic", False)))
+    data["station_synthetic"] = bool(
+        (station or {}).get("synthetic", data.get("synthetic", False))
+    )
     data["device_type"] = _default_device_type(capture)
     data["independent_rescan"] = bool(capture.get("independent_rescan", False))
     data["independent_rescan_label"] = (
         "是 · 独立复扫"
         if data["independent_rescan"]
-        else "否 · 合成移位样例"
-        if capture.get("synthetic")
-        else "否 · 同一期/非独立复扫"
+        else (
+            "否 · 合成移位样例"
+            if capture.get("synthetic")
+            else "否 · 同一期/非独立复扫"
+        )
     )
-    data["acquisition_id"] = capture.get("acquisition_id") or capture.get("same_period_group")
+    data["acquisition_id"] = capture.get("acquisition_id") or capture.get(
+        "same_period_group"
+    )
+    data["route"] = str(capture.get("route") or "").strip() or None
+    data["route_label"] = {
+        "pre_registered_ply": "已配准米制 PLY（直接导入）",
+        "lidar": "现场 LiDAR 采集",
+        "photo_vggt": "手机/多视角照片 → 每期独立 VGGT → 固定控制点统一坐标与尺度",
+        "synthetic": "合成测试数据（程序化生成，非实测复扫）",
+    }.get(data["route"], data["route"])
+    if not data["route"]:
+        data["route_label"] = (
+            "合成测试数据（程序化生成，非实测复扫）"
+            if capture.get("synthetic")
+            else "已配准米制 PLY（直接导入）"
+        )
+    data["standpoint"] = str(capture.get("standpoint") or "").strip() or None
     return data
 
 
 def catalog() -> dict[str, Any]:
     registry = load_registry()
     stations = [
-        _station_public(item, registry) for item in registry["stations"] if item.get("id")
+        _station_public(item, registry)
+        for item in registry["stations"]
+        if item.get("id")
     ]
     station_map = {item["id"]: item for item in stations}
     captures = []
@@ -378,12 +451,16 @@ def _plausible_units(value: Any) -> bool:
     return str(value or "").strip().lower() in METRIC_UNITS
 
 
-def _validate_capture_metadata(capture: dict[str, Any], label: str) -> list[dict[str, Any]]:
+def _validate_capture_metadata(
+    capture: dict[str, Any], label: str
+) -> list[dict[str, Any]]:
     issues: list[dict[str, Any]] = []
     if not capture.get("station_id"):
         issues.append({"code": "missing_station", "message": f"{label} 缺少工位 ID"})
     if not str(capture.get("point_cloud") or "").strip():
-        issues.append({"code": "missing_point_cloud", "message": f"{label} 缺少点云路径"})
+        issues.append(
+            {"code": "missing_point_cloud", "message": f"{label} 缺少点云路径"}
+        )
     else:
         try:
             path = _resolve_data_file(capture["point_cloud"], must_exist=False)
@@ -395,10 +472,19 @@ def _validate_capture_metadata(capture: dict[str, Any], label: str) -> list[dict
                     }
                 )
         except ChangeValidationError as exc:
-            issues.append({"code": "point_cloud_outside_data", "message": f"{label}：{exc.message}"})
+            issues.append(
+                {
+                    "code": "point_cloud_outside_data",
+                    "message": f"{label}：{exc.message}",
+                }
+            )
     if not str(capture.get("coordinate_system") or "").strip():
-        issues.append({"code": "missing_coordinate_system", "message": f"{label} 缺少坐标系说明"})
-    if not _plausible_units(capture.get("units")):
+        issues.append(
+            {"code": "missing_coordinate_system", "message": f"{label} 缺少坐标系说明"}
+        )
+    if not _plausible_units(capture.get("units")) and not capture.get(
+        "allow_non_metric_evidence"
+    ):
         issues.append(
             {
                 "code": "units_not_metric",
@@ -406,18 +492,31 @@ def _validate_capture_metadata(capture: dict[str, Any], label: str) -> list[dict
             }
         )
     if not str(capture.get("acquired_at") or "").strip():
-        issues.append({"code": "missing_acquired_at", "message": f"{label} 缺少采集时间"})
+        issues.append(
+            {"code": "missing_acquired_at", "message": f"{label} 缺少采集时间"}
+        )
     if not str(capture.get("source") or "").strip():
         issues.append({"code": "missing_source", "message": f"{label} 缺少数据来源"})
-    if capture.get("independent_rescan") and not str(capture.get("device_type") or "").strip():
-        issues.append({"code": "missing_device_type", "message": f"{label} 缺少采集设备类型"})
+    if (
+        capture.get("independent_rescan")
+        and not str(capture.get("device_type") or "").strip()
+    ):
+        issues.append(
+            {"code": "missing_device_type", "message": f"{label} 缺少采集设备类型"}
+        )
     return issues
 
 
-def _normalize_boxes(boxes: list[dict[str, Any]] | None, label: str) -> list[dict[str, Any]]:
+def _normalize_boxes(
+    boxes: list[dict[str, Any]] | None, label: str
+) -> list[dict[str, Any]]:
     normalized: list[dict[str, Any]] = []
     for index, box in enumerate(boxes or []):
-        candidate = box.get("bounds") if isinstance(box, dict) and "bounds" in box and "min" not in box else box
+        candidate = (
+            box.get("bounds")
+            if isinstance(box, dict) and "bounds" in box and "min" not in box
+            else box
+        )
         if isinstance(candidate, dict):
             lo = candidate.get("min")
             hi = candidate.get("max")
@@ -429,26 +528,40 @@ def _normalize_boxes(boxes: list[dict[str, Any]] | None, label: str) -> list[dic
                 f"{label} 第 {index + 1} 个区域格式无效（需要 min/max 或 6 个数）",
                 code="invalid_roi",
             )
-        if not isinstance(lo, (list, tuple)) or not isinstance(hi, (list, tuple)) or len(lo) < 3 or len(hi) < 3:
+        if (
+            not isinstance(lo, (list, tuple))
+            or not isinstance(hi, (list, tuple))
+            or len(lo) < 3
+            or len(hi) < 3
+        ):
             raise ChangeValidationError(
-                "采集清单", f"{label} 第 {index + 1} 个区域边界不完整", code="invalid_roi"
+                "采集清单",
+                f"{label} 第 {index + 1} 个区域边界不完整",
+                code="invalid_roi",
             )
         try:
             lo_f = [float(value) for value in lo[:3]]
             hi_f = [float(value) for value in hi[:3]]
         except (TypeError, ValueError):
             raise ChangeValidationError(
-                "采集清单", f"{label} 第 {index + 1} 个区域边界不是数字", code="invalid_roi"
+                "采集清单",
+                f"{label} 第 {index + 1} 个区域边界不是数字",
+                code="invalid_roi",
             )
         if not all(math.isfinite(value) for value in lo_f + hi_f) or not all(
             hi_v > lo_v for lo_v, hi_v in zip(lo_f, hi_f)
         ):
             raise ChangeValidationError(
-                "采集清单", f"{label} 第 {index + 1} 个区域需满足 max > min", code="invalid_roi"
+                "采集清单",
+                f"{label} 第 {index + 1} 个区域需满足 max > min",
+                code="invalid_roi",
             )
         normalized.append(
             {
-                "name": str((box.get("name") if isinstance(box, dict) else None) or f"{label} {index + 1}"),
+                "name": str(
+                    (box.get("name") if isinstance(box, dict) else None)
+                    or f"{label} {index + 1}"
+                ),
                 "min": lo_f,
                 "max": hi_f,
             }
@@ -461,7 +574,9 @@ def _normalize_roi(roi: Any, label: str = "共同可观测 ROI") -> list[float]:
         roi = list(roi.get("min", [])) + list(roi.get("max", []))
     if not isinstance(roi, (list, tuple)) or len(roi) != 6:
         raise ChangeValidationError(
-            "范围校验", f"{label} 需要 6 个数：xmin ymin zmin xmax ymax zmax", code="invalid_roi"
+            "范围校验",
+            f"{label} 需要 6 个数：xmin ymin zmin xmax ymax zmax",
+            code="invalid_roi",
         )
     try:
         values = [float(value) for value in roi]
@@ -470,10 +585,14 @@ def _normalize_roi(roi: Any, label: str = "共同可观测 ROI") -> list[float]:
             "范围校验", f"{label} 包含非数字值", code="invalid_roi"
         )
     if not all(math.isfinite(value) for value in values):
-        raise ChangeValidationError("范围校验", f"{label} 包含无效数值", code="invalid_roi")
+        raise ChangeValidationError(
+            "范围校验", f"{label} 包含无效数值", code="invalid_roi"
+        )
     if not all(values[i + 3] > values[i] for i in range(3)):
         raise ChangeValidationError(
-            "范围校验", f"{label} 需满足 xmax>xmin、ymax>ymin、zmax>zmin", code="invalid_roi"
+            "范围校验",
+            f"{label} 需满足 xmax>xmin、ymax>ymin、zmax>zmin",
+            code="invalid_roi",
         )
     return values
 
@@ -489,12 +608,16 @@ def _merge_params(station: dict[str, Any], payload: dict[str, Any]) -> dict[str,
     if payload.get("visibility_check") is not None:
         params["visibility_check"] = bool(payload["visibility_check"])
     if params["registration_mode"] not in ("pre_registered", "refine"):
-        raise ChangeValidationError("参数校验", "配准模式仅支持 pre_registered 或 refine", code="invalid_params")
+        raise ChangeValidationError(
+            "参数校验", "配准模式仅支持 pre_registered 或 refine", code="invalid_params"
+        )
     for key, (minimum, maximum) in PARAM_LIMITS.items():
         value = float(params[key])
         if not math.isfinite(value) or value < minimum or value > maximum:
             raise ChangeValidationError(
-                "参数校验", f"参数 {key} 超出范围（{minimum} ~ {maximum}）", code="invalid_params"
+                "参数校验",
+                f"参数 {key} 超出范围（{minimum} ~ {maximum}）",
+                code="invalid_params",
             )
         params[key] = int(round(value)) if key == "min_voxels" else value
     if not (0 < params["voxel_mm"] <= params["tolerance_mm"]):
@@ -508,20 +631,30 @@ def _transform_matrix(transform: Any) -> tuple[np.ndarray, str]:
     if not transform:
         return np.eye(4), "identity"
     if not isinstance(transform, dict):
-        raise ChangeValidationError("配准校验", "坐标变换格式无效", code="invalid_transform")
+        raise ChangeValidationError(
+            "配准校验", "坐标变换格式无效", code="invalid_transform"
+        )
     kind = str(transform.get("type") or "identity")
-    if kind == "identity" or (transform.get("matrix") is None and transform.get("rotation") is None):
+    if kind == "identity" or (
+        transform.get("matrix") is None and transform.get("rotation") is None
+    ):
         return np.eye(4), "identity"
     if transform.get("matrix") is not None:
         matrix = np.asarray(transform["matrix"], dtype=np.float64)
         if matrix.shape != (4, 4) or not np.all(np.isfinite(matrix)):
-            raise ChangeValidationError("配准校验", "4×4 变换矩阵无效", code="invalid_transform")
+            raise ChangeValidationError(
+                "配准校验", "4×4 变换矩阵无效", code="invalid_transform"
+            )
         return matrix, kind
     rotation = np.asarray(transform.get("rotation", np.eye(3)), dtype=np.float64)
-    translation = np.asarray(transform.get("translation", [0.0, 0.0, 0.0]), dtype=np.float64).reshape(3)
+    translation = np.asarray(
+        transform.get("translation", [0.0, 0.0, 0.0]), dtype=np.float64
+    ).reshape(3)
     scale = float(transform.get("scale", 1.0))
     if rotation.shape != (3, 3) or not math.isfinite(scale) or scale <= 0:
-        raise ChangeValidationError("配准校验", "旋转/尺度参数无效", code="invalid_transform")
+        raise ChangeValidationError(
+            "配准校验", "旋转/尺度参数无效", code="invalid_transform"
+        )
     matrix = np.eye(4)
     matrix[:3, :3] = scale * rotation
     matrix[:3, 3] = translation
@@ -545,18 +678,26 @@ def build_resolved_config(payload: dict[str, Any]) -> dict[str, Any]:
     baseline_id = payload.get("baseline_capture_id")
     rescan_id = payload.get("rescan_capture_id")
     if not baseline_id:
-        issues.append({"code": "missing_baseline", "message": "尚未选择基准期（T0）采集"})
+        issues.append(
+            {"code": "missing_baseline", "message": "尚未选择基准期（T0）采集"}
+        )
     if not rescan_id:
         issues.append({"code": "missing_rescan", "message": "尚未选择复扫期采集"})
     if baseline_id and rescan_id and baseline_id == rescan_id:
-        issues.append({"code": "same_capture", "message": "基准期与复扫期不能选择同一次采集"})
+        issues.append(
+            {"code": "same_capture", "message": "基准期与复扫期不能选择同一次采集"}
+        )
     if issues:
-        raise ChangeValidationError("采集清单", "采集选择不完整", issues, code="missing_capture")
+        raise ChangeValidationError(
+            "采集清单", "采集选择不完整", issues, code="missing_capture"
+        )
 
     baseline = get_capture(str(baseline_id))
     rescan = get_capture(str(rescan_id))
     station_id = station_id or baseline.get("station_id")
-    if station_id != baseline.get("station_id") or station_id != rescan.get("station_id"):
+    if station_id != baseline.get("station_id") or station_id != rescan.get(
+        "station_id"
+    ):
         issues.append(
             {
                 "code": "station_mismatch",
@@ -579,8 +720,16 @@ def build_resolved_config(payload: dict[str, Any]) -> dict[str, Any]:
                     "message": "独立复扫不能复用基准期同一份点云文件，请提供真实独立采集的数据。",
                 }
             )
-        base_acq = baseline.get("acquisition_id") or baseline.get("same_period_group") or baseline.get("acquired_at")
-        rescan_acq = rescan.get("acquisition_id") or rescan.get("same_period_group") or rescan.get("acquired_at")
+        base_acq = (
+            baseline.get("acquisition_id")
+            or baseline.get("same_period_group")
+            or baseline.get("acquired_at")
+        )
+        rescan_acq = (
+            rescan.get("acquisition_id")
+            or rescan.get("same_period_group")
+            or rescan.get("acquired_at")
+        )
         if base_acq and rescan_acq and str(base_acq) == str(rescan_acq):
             issues.append(
                 {
@@ -589,14 +738,20 @@ def build_resolved_config(payload: dict[str, Any]) -> dict[str, Any]:
                 }
             )
     if station is not None and not _plausible_units(station.get("units")):
-        issues.append({"code": "station_units_not_metric", "message": "工位单位不是米制"})
+        issues.append(
+            {"code": "station_units_not_metric", "message": "工位单位不是米制"}
+        )
 
     baseline_frame = str(baseline.get("coordinate_system") or "").strip()
     rescan_frame = str(rescan.get("coordinate_system") or "").strip()
     station_frame = str((station or {}).get("coordinate_system") or "").strip()
     if baseline_frame and rescan_frame and baseline_frame != rescan_frame:
-        base_has_transform = bool(payload.get("baseline_transform") or baseline.get("transform"))
-        rescan_has_transform = bool(payload.get("rescan_transform") or rescan.get("transform"))
+        base_has_transform = bool(
+            payload.get("baseline_transform") or baseline.get("transform")
+        )
+        rescan_has_transform = bool(
+            payload.get("rescan_transform") or rescan.get("transform")
+        )
         if not (base_has_transform and rescan_has_transform):
             issues.append(
                 {
@@ -605,18 +760,25 @@ def build_resolved_config(payload: dict[str, Any]) -> dict[str, Any]:
                 }
             )
     if issues:
-        raise ChangeValidationError("采集清单", "采集信息缺失或不一致", issues, code="invalid_capture_metadata")
+        raise ChangeValidationError(
+            "采集清单", "采集信息缺失或不一致", issues, code="invalid_capture_metadata"
+        )
 
     assert station is not None
     params = _merge_params(station, payload)
-    common_roi = _normalize_roi(payload.get("common_roi") or station.get("common_roi"), "共同可观测 ROI")
+    common_roi = _normalize_roi(
+        payload.get("common_roi") or station.get("common_roi"), "共同可观测 ROI"
+    )
     reference_source = payload.get("registration_reference_rois")
     if reference_source is None:
         reference_source = station.get("registration_reference_rois")
     reference_rois = _normalize_boxes(reference_source, "配准固定参考区")
     if not reference_rois:
         issues.append(
-            {"code": "missing_registration_reference", "message": "缺少配准固定参考区（墙面/地面/固定支架或控制点）"}
+            {
+                "code": "missing_registration_reference",
+                "message": "缺少配准固定参考区（墙面/地面/固定支架或控制点）",
+            }
         )
     exclude_source = payload.get("exclude_rois")
     if exclude_source is None:
@@ -636,7 +798,8 @@ def build_resolved_config(payload: dict[str, Any]) -> dict[str, Any]:
         normalized = _normalize_boxes(
             [
                 {
-                    "name": (item.get("name") if isinstance(item, dict) else None) or f"遮挡/盲区 {index + 1}",
+                    "name": (item.get("name") if isinstance(item, dict) else None)
+                    or f"遮挡/盲区 {index + 1}",
                     "min": lo_b,
                     "max": hi_b,
                 }
@@ -645,7 +808,9 @@ def build_resolved_config(payload: dict[str, Any]) -> dict[str, Any]:
         )
         occluded_boxes.extend(normalized)
     if issues:
-        raise ChangeValidationError("采集清单", "采集信息缺失或不一致", issues, code="invalid_capture_metadata")
+        raise ChangeValidationError(
+            "采集清单", "采集信息缺失或不一致", issues, code="invalid_capture_metadata"
+        )
 
     baseline_transform = payload.get("baseline_transform") or baseline.get("transform")
     rescan_transform = payload.get("rescan_transform") or rescan.get("transform")
@@ -666,6 +831,12 @@ def build_resolved_config(payload: dict[str, Any]) -> dict[str, Any]:
         "rescan_matrix": rescan_matrix,
         "station_frame": station_frame,
         "comparison": comparison_classification(baseline, rescan, station),
+        "occupancy_mode": bool(payload.get("occupancy_mode")),
+        "occupancy": (
+            payload.get("occupancy_snapshot")
+            if isinstance(payload.get("occupancy_snapshot"), dict)
+            else None
+        ),
         "label": payload.get("label")
         or f"{baseline.get('label') or baseline_id} → {rescan.get('label') or rescan_id}",
     }
@@ -675,7 +846,12 @@ def build_resolved_config(payload: dict[str, Any]) -> dict[str, Any]:
 # Point masks, ICP registration, visibility
 
 
-def _mask_boxes(points: np.ndarray, boxes: list[dict[str, Any]], *, exclude: list[dict[str, Any]] | None = None) -> np.ndarray:
+def _mask_boxes(
+    points: np.ndarray,
+    boxes: list[dict[str, Any]],
+    *,
+    exclude: list[dict[str, Any]] | None = None,
+) -> np.ndarray:
     if not len(points):
         return np.zeros(0, dtype=bool)
     mask = np.zeros(len(points), dtype=bool)
@@ -698,7 +874,10 @@ def _box_overlap(a: dict[str, Any], b: dict[str, Any], margin: float = 0.0) -> b
     if a_min is None or a_max is None or b_min is None or b_max is None:
         return False
     for index in range(3):
-        if a_max[index] + margin <= b_min[index] or b_max[index] + margin <= a_min[index]:
+        if (
+            a_max[index] + margin <= b_min[index]
+            or b_max[index] + margin <= a_min[index]
+        ):
             return False
     return True
 
@@ -710,17 +889,23 @@ def _subsample(points: np.ndarray, limit: int, seed: int = 20261215) -> np.ndarr
     return points[rng.choice(len(points), limit, replace=False)]
 
 
-def _nearest_distances(source: np.ndarray, reference: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _nearest_distances(
+    source: np.ndarray, reference: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
     if not len(source) or not len(reference):
         return np.zeros(0, dtype=np.float32), np.zeros(0, dtype=np.int64)
-    index = cv2.flann_Index(np.ascontiguousarray(reference, dtype=np.float32), {"algorithm": 1, "trees": 1})
+    index = cv2.flann_Index(
+        np.ascontiguousarray(reference, dtype=np.float32), {"algorithm": 1, "trees": 1}
+    )
     indices, squared = index.knnSearch(
         np.ascontiguousarray(source, dtype=np.float32), 1, params={"checks": -1}
     )
     return np.sqrt(np.maximum(squared[:, 0], 0.0)), indices[:, 0]
 
 
-def _residual_stats(distances: np.ndarray, inlier_threshold: float = 0.05) -> dict[str, Any]:
+def _residual_stats(
+    distances: np.ndarray, inlier_threshold: float = 0.05
+) -> dict[str, Any]:
     if not len(distances):
         return {
             "median_m": None,
@@ -757,14 +942,22 @@ def _rigid_fit(source: np.ndarray, target: np.ndarray) -> tuple[np.ndarray, np.n
 
 
 def _as_xyz(points: np.ndarray) -> np.ndarray:
-    return np.ascontiguousarray(points, dtype=np.float32) if len(points) else np.zeros((0, 3), dtype=np.float32)
+    return (
+        np.ascontiguousarray(points, dtype=np.float32)
+        if len(points)
+        else np.zeros((0, 3), dtype=np.float32)
+    )
 
 
 def _estimate_normals(points: np.ndarray, neighbors: int = 12) -> np.ndarray:
     if len(points) < neighbors:
         return np.tile(np.array([[0.0, 1.0, 0.0]]), (len(points), 1))
-    index = cv2.flann_Index(np.ascontiguousarray(points, dtype=np.float32), {"algorithm": 1, "trees": 1})
-    knn, _ = index.knnSearch(np.ascontiguousarray(points, dtype=np.float32), neighbors, params={"checks": -1})
+    index = cv2.flann_Index(
+        np.ascontiguousarray(points, dtype=np.float32), {"algorithm": 1, "trees": 1}
+    )
+    knn, _ = index.knnSearch(
+        np.ascontiguousarray(points, dtype=np.float32), neighbors, params={"checks": -1}
+    )
     cloud = np.asarray(points, dtype=np.float64)
     patches = cloud[knn]
     centered = patches - patches.mean(axis=1, keepdims=True)
@@ -786,10 +979,19 @@ def _refine_rigid(
     inlier_percentile: float = 85.0,
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """Point-to-plane ICP on fixed reference regions (change area excluded)."""
-    base_ref = _as_xyz(base_points[_mask_boxes(base_points, reference_rois, exclude=exclude_rois)])
-    rescan_ref = _as_xyz(rescan_points[_mask_boxes(rescan_points, reference_rois, exclude=exclude_rois)])
+    base_ref = _as_xyz(
+        base_points[_mask_boxes(base_points, reference_rois, exclude=exclude_rois)]
+    )
+    rescan_ref = _as_xyz(
+        rescan_points[_mask_boxes(rescan_points, reference_rois, exclude=exclude_rois)]
+    )
     if len(base_ref) < 100 or len(rescan_ref) < 100:
-        return np.eye(4), {"iterations": 0, "converged": False, "inliers": 0, "method": "point_to_plane"}
+        return np.eye(4), {
+            "iterations": 0,
+            "converged": False,
+            "inliers": 0,
+            "method": "point_to_plane",
+        }
     base_sample = _subsample(base_ref, REGISTRATION_SAMPLE_LIMIT)
     rescan_sample = _subsample(rescan_ref, REGISTRATION_SAMPLE_LIMIT)
     normals = _estimate_normals(base_sample)
@@ -819,9 +1021,17 @@ def _refine_rigid(
         else:
             axis = omega / angle
             skew = np.array(
-                [[0.0, -axis[2], axis[1]], [axis[2], 0.0, -axis[0]], [-axis[1], axis[0], 0.0]]
+                [
+                    [0.0, -axis[2], axis[1]],
+                    [axis[2], 0.0, -axis[0]],
+                    [-axis[1], axis[0], 0.0],
+                ]
             )
-            rotation = np.eye(3) + math.sin(angle) * skew + (1.0 - math.cos(angle)) * (skew @ skew)
+            rotation = (
+                np.eye(3)
+                + math.sin(angle) * skew
+                + (1.0 - math.cos(angle)) * (skew @ skew)
+            )
         step = np.eye(4)
         step[:3, :3] = rotation
         step[:3, 3] = translation
@@ -829,7 +1039,12 @@ def _refine_rigid(
         if angle < 0.0002 and float(np.linalg.norm(translation)) < 0.0002:
             converged = True
             break
-    return matrix, {"iterations": iterations, "converged": converged, "inliers": inliers, "method": "point_to_plane"}
+    return matrix, {
+        "iterations": iterations,
+        "converged": converged,
+        "inliers": inliers,
+        "method": "point_to_plane",
+    }
 
 
 def compute_registration(
@@ -846,17 +1061,29 @@ def compute_registration(
     for ref in reference_rois:
         for excluded in exclude_rois:
             if _box_overlap(ref, excluded):
-                overlaps.append(f"{ref['name']} 与 {excluded['name']} 重叠部分已剔除出配准参考")
+                overlaps.append(
+                    f"{ref['name']} 与 {excluded['name']} 重叠部分已剔除出配准参考"
+                )
                 break
-    base_ref = base_points[_mask_boxes(base_points, reference_rois, exclude=exclude_rois)]
-    rescan_ref = rescan_points[_mask_boxes(rescan_points, reference_rois, exclude=exclude_rois)]
+    base_ref = base_points[
+        _mask_boxes(base_points, reference_rois, exclude=exclude_rois)
+    ]
+    rescan_ref = rescan_points[
+        _mask_boxes(rescan_points, reference_rois, exclude=exclude_rois)
+    ]
     coverage = []
     for ref in reference_rois:
         ref_only = [ref]
         base_count = int(_mask_boxes(base_points, ref_only, exclude=exclude_rois).sum())
-        rescan_count = int(_mask_boxes(rescan_points, ref_only, exclude=exclude_rois).sum())
+        rescan_count = int(
+            _mask_boxes(rescan_points, ref_only, exclude=exclude_rois).sum()
+        )
         coverage.append(
-            {"name": ref["name"], "baseline_points": base_count, "rescan_points": rescan_count}
+            {
+                "name": ref["name"],
+                "baseline_points": base_count,
+                "rescan_points": rescan_count,
+            }
         )
     if len(base_ref) < 100 or len(rescan_ref) < 100:
         raise ChangeValidationError(
@@ -872,7 +1099,9 @@ def compute_registration(
             code="registration_reference_too_small",
         )
     if mode == "refine":
-        matrix, icp_info = _refine_rigid(rescan_points, base_points, reference_rois, exclude_rois)
+        matrix, icp_info = _refine_rigid(
+            rescan_points, base_points, reference_rois, exclude_rois
+        )
         aligned = _apply_matrix(rescan_points, matrix)
     else:
         matrix = np.eye(4)
@@ -897,9 +1126,13 @@ def compute_registration(
     if overlaps:
         notes.extend(overlaps)
     if mode == "pre_registered":
-        notes.append("输入为预配准米制点云：配准变换为单位矩阵，同时计算固定参考区残差用于质量检查。")
+        notes.append(
+            "输入为预配准米制点云：配准变换为单位矩阵，同时计算固定参考区残差用于质量检查。"
+        )
     else:
-        notes.append("已使用固定参考区做刚性精修（变化工具箱区域已从配准参考中排除），并保存变换矩阵与残差。")
+        notes.append(
+            "已使用固定参考区做刚性精修（变化工具箱区域已从配准参考中排除），并保存变换矩阵与残差。"
+        )
     report = {
         "mode": mode,
         "transform": {
@@ -921,12 +1154,18 @@ def compute_registration(
     return matrix, report
 
 
-def camera_visible(point: np.ndarray, camera: dict[str, Any], margin: float = 0.0) -> bool:
+def camera_visible(
+    point: np.ndarray, camera: dict[str, Any], margin: float = 0.0
+) -> bool:
     """Check whether a station-frame point projects inside a camera frustum."""
     point = np.asarray(point, dtype=np.float64)[:3]
-    if isinstance(camera.get("intrinsics"), list) and isinstance(camera.get("extrinsics_camera_from_world"), list):
+    if isinstance(camera.get("intrinsics"), list) and isinstance(
+        camera.get("extrinsics_camera_from_world"), list
+    ):
         intrinsics = np.asarray(camera["intrinsics"], dtype=np.float64)
-        extrinsics = np.asarray(camera["extrinsics_camera_from_world"], dtype=np.float64)
+        extrinsics = np.asarray(
+            camera["extrinsics_camera_from_world"], dtype=np.float64
+        )
         camera_point = extrinsics[:3, :3] @ point + extrinsics[:3, 3]
         if camera_point[2] <= 0.05:
             return False
@@ -934,10 +1173,14 @@ def camera_visible(point: np.ndarray, camera: dict[str, Any], margin: float = 0.
         u, v = pixel[0] / pixel[2], pixel[1] / pixel[2]
         width = float(camera.get("width") or 1280)
         height = float(camera.get("height") or 960)
-        return (-margin * width <= u <= width * (1 + margin)) and (-margin * height <= v <= height * (1 + margin))
+        return (-margin * width <= u <= width * (1 + margin)) and (
+            -margin * height <= v <= height * (1 + margin)
+        )
     position = camera.get("position")
     look_at = camera.get("look_at") or camera.get("target")
-    if not isinstance(position, (list, tuple)) or not isinstance(look_at, (list, tuple)):
+    if not isinstance(position, (list, tuple)) or not isinstance(
+        look_at, (list, tuple)
+    ):
         return False
     eye = np.asarray(position, dtype=np.float64)[:3]
     target = np.asarray(look_at, dtype=np.float64)[:3]
@@ -964,7 +1207,9 @@ def camera_visible(point: np.ndarray, camera: dict[str, Any], margin: float = 0.
     fx = (width / 2) / math.tan(hfov / 2)
     u = width / 2 + fx * float(relative @ right) / depth
     v = height / 2 - fx * float(relative @ up) / depth
-    return (-margin * width <= u <= width * (1 + margin)) and (-margin * height <= v <= height * (1 + margin))
+    return (-margin * width <= u <= width * (1 + margin)) and (
+        -margin * height <= v <= height * (1 + margin)
+    )
 
 
 def _region_sample_points(region: dict[str, Any]) -> np.ndarray:
@@ -972,7 +1217,12 @@ def _region_sample_points(region: dict[str, Any]) -> np.ndarray:
     hi = np.asarray(region["max_m"], dtype=np.float64)
     center = (lo + hi) / 2
     corners = np.array(
-        [[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])]
+        [
+            [x, y, z]
+            for x in (lo[0], hi[0])
+            for y in (lo[1], hi[1])
+            for z in (lo[2], hi[2])
+        ]
     )
     return np.vstack([center[None, :], corners])
 
@@ -980,7 +1230,9 @@ def _region_sample_points(region: dict[str, Any]) -> np.ndarray:
 def _camera_set_sees(points: np.ndarray, cameras: list[dict[str, Any]]) -> bool | None:
     if not cameras:
         return None
-    return bool(any(camera_visible(point, camera) for camera in cameras for point in points))
+    return bool(
+        any(camera_visible(point, camera) for camera in cameras for point in points)
+    )
 
 
 def check_region_visibility(
@@ -1018,14 +1270,18 @@ def check_region_visibility(
         if region["kind"] == "added":
             if baseline_visible is False:
                 status = "insufficient"
-                reasons.append("基准期相机视野未覆盖该区域，无法排除基准期盲区（仅复扫期可见）")
+                reasons.append(
+                    "基准期相机视野未覆盖该区域，无法排除基准期盲区（仅复扫期可见）"
+                )
             if rescan_visible is False:
                 status = "insufficient"
                 reasons.append("复扫期相机视野未覆盖该区域，新增候选缺少观测依据")
         else:
             if rescan_visible is False:
                 status = "insufficient"
-                reasons.append("复扫期相机视野未覆盖该区域，消失候选可能来自遮挡或未观测")
+                reasons.append(
+                    "复扫期相机视野未覆盖该区域，消失候选可能来自遮挡或未观测"
+                )
             if baseline_visible is False:
                 status = "insufficient"
                 reasons.append("基准期相机视野未覆盖该区域，消失候选缺少基准观测依据")
@@ -1059,7 +1315,9 @@ def _default_camera(points: np.ndarray, roi: list[float]) -> dict[str, Any]:
     center = (lo + hi) / 2
     radius = float(np.linalg.norm(hi - lo)) / 2 or 1.0
     return {
-        "position": (center + np.array([radius * 1.25, radius * 0.95, radius * 1.65])).tolist(),
+        "position": (
+            center + np.array([radius * 1.25, radius * 0.95, radius * 1.65])
+        ).tolist(),
         "look_at": center.tolist(),
         "hfov_deg": 62.0,
         "width": 960,
@@ -1068,9 +1326,13 @@ def _default_camera(points: np.ndarray, roi: list[float]) -> dict[str, Any]:
     }
 
 
-def _camera_basis(camera: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, float]:
+def _camera_basis(
+    camera: dict[str, Any],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, float]:
     eye = np.asarray(camera["position"], dtype=np.float64)[:3]
-    target = np.asarray(camera.get("look_at") or camera.get("target"), dtype=np.float64)[:3]
+    target = np.asarray(
+        camera.get("look_at") or camera.get("target"), dtype=np.float64
+    )[:3]
     forward = target - eye
     forward /= max(np.linalg.norm(forward), 1e-9)
     world_up = np.asarray(camera.get("up") or [0.0, 1.0, 0.0], dtype=np.float64)
@@ -1082,7 +1344,9 @@ def _camera_basis(camera: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, np.nd
     return eye, forward, right, up, fx
 
 
-def _project_points(points: np.ndarray, camera: dict[str, Any], width: int, height: int):
+def _project_points(
+    points: np.ndarray, camera: dict[str, Any], width: int, height: int
+):
     eye, forward, right, up, fx = _camera_basis(camera)
     relative = points - eye
     depth = relative @ forward
@@ -1092,7 +1356,14 @@ def _project_points(points: np.ndarray, camera: dict[str, Any], width: int, heig
     with np.errstate(divide="ignore", invalid="ignore"):
         u = width / 2 + fx * x_cam / depth
         v = height / 2 - fx * y_cam / depth
-    valid &= np.isfinite(u) & np.isfinite(v) & (u > -width) & (u < width * 2) & (v > -height) & (v < height * 2)
+    valid &= (
+        np.isfinite(u)
+        & np.isfinite(v)
+        & (u > -width)
+        & (u < width * 2)
+        & (v > -height)
+        & (v < height * 2)
+    )
     return u, v, depth, valid
 
 
@@ -1110,10 +1381,14 @@ def _draw_points(
     if not len(points):
         return
     if len(points) > EVIDENCE_MAX_POINTS:
-        keep = np.random.default_rng(7).choice(len(points), EVIDENCE_MAX_POINTS, replace=False)
+        keep = np.random.default_rng(7).choice(
+            len(points), EVIDENCE_MAX_POINTS, replace=False
+        )
         points = points[keep]
         colors = colors[keep]
-    u, v, depth, valid = _project_points(points.astype(np.float64), camera, width, height)
+    u, v, depth, valid = _project_points(
+        points.astype(np.float64), camera, width, height
+    )
     if not np.any(valid):
         return
     u, v, depth = u[valid], v[valid], depth[valid]
@@ -1137,7 +1412,14 @@ def _draw_points(
             image[yy[inside], xx[inside]] = cols[inside]
 
 
-def _draw_bbox(image: np.ndarray, bbox_min: list[float], bbox_max: list[float], camera: dict[str, Any], color: tuple[int, int, int], label: str) -> None:
+def _draw_bbox(
+    image: np.ndarray,
+    bbox_min: list[float],
+    bbox_max: list[float],
+    camera: dict[str, Any],
+    color: tuple[int, int, int],
+    label: str,
+) -> None:
     height, width = image.shape[:2]
     corners = _region_sample_points({"min_m": bbox_min, "max_m": bbox_max})
     u, v, depth, valid = _project_points(corners, camera, width, height)
@@ -1202,10 +1484,37 @@ def render_evidence_image(
             f"{highlight.get('id', '')} {highlight.get('label', '')}",
         )
     cv2.rectangle(image, (0, 0), (width, 64), (8, 16, 24), -1)
-    cv2.putText(image, title, (14, 26), cv2.FONT_HERSHEY_SIMPLEX, 0.62, (235, 243, 245), 2, cv2.LINE_AA)
-    cv2.putText(image, subtitle[:110], (14, 50), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (130, 205, 190), 1, cv2.LINE_AA)
+    cv2.putText(
+        image,
+        title,
+        (14, 26),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.62,
+        (235, 243, 245),
+        2,
+        cv2.LINE_AA,
+    )
+    cv2.putText(
+        image,
+        subtitle[:110],
+        (14, 50),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.45,
+        (130, 205, 190),
+        1,
+        cv2.LINE_AA,
+    )
     if watermark:
-        cv2.putText(image, watermark, (width - 470, height - 16), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (86, 198, 255), 1, cv2.LINE_AA)
+        cv2.putText(
+            image,
+            watermark,
+            (width - 470, height - 16),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.5,
+            (86, 198, 255),
+            1,
+            cv2.LINE_AA,
+        )
     path.parent.mkdir(parents=True, exist_ok=True)
     cv2.imwrite(str(path), image, [cv2.IMWRITE_PNG_COMPRESSION, 5])
 
@@ -1214,7 +1523,9 @@ def render_evidence_image(
 # Precheck + analysis
 
 
-def _load_and_check(config: dict[str, Any], progress: ProgressCallback | None = None) -> dict[str, Any]:
+def _load_and_check(
+    config: dict[str, Any], progress: ProgressCallback | None = None
+) -> dict[str, Any]:
     def tick(stage: str, percent: int, message: str) -> None:
         if progress:
             progress(stage, percent, message)
@@ -1222,34 +1533,68 @@ def _load_and_check(config: dict[str, Any], progress: ProgressCallback | None = 
     params = config["params"]
     baseline = config["baseline"]
     rescan = config["rescan"]
+    for capture, label in ((baseline, "基准期"), (rescan, "复扫期")):
+        if not _plausible_units(capture.get("units")):
+            raise ChangeValidationError(
+                "数据单位检查",
+                f"{label}点云单位不是米制（当前：{capture.get('units') or '缺失'}）；数据单位不一致，需重扫并重新导入米制 PLY",
+                [
+                    {
+                        "code": "units_not_metric",
+                        "message": f"{label}单位：{capture.get('units') or '缺失'}（需要 m）",
+                    }
+                ],
+                code="units_not_metric",
+            )
     tick("加载两期点云", 10, f"读取基准期点云：{baseline.get('point_cloud')}")
     base_points_raw, base_colors = load_ply(_resolve_data_file(baseline["point_cloud"]))
     tick("加载两期点云", 16, f"读取复扫期点云：{rescan.get('point_cloud')}")
-    rescan_points_raw, rescan_colors = load_ply(_resolve_data_file(rescan["point_cloud"]))
+    rescan_points_raw, rescan_colors = load_ply(
+        _resolve_data_file(rescan["point_cloud"])
+    )
     if not len(base_points_raw) or not len(rescan_points_raw):
-        raise ChangeValidationError("加载点云", "点云为空，无法比较", code="empty_cloud")
+        raise ChangeValidationError(
+            "加载点云", "点云为空，无法比较", code="empty_cloud"
+        )
     base_points = _apply_matrix(base_points_raw, config["baseline_matrix"])
     rescan_points_own = _apply_matrix(rescan_points_raw, config["rescan_matrix"])
-    if not np.all(np.isfinite(base_points)) or not np.all(np.isfinite(rescan_points_own)):
-        raise ChangeValidationError("加载点云", "点云包含非有限坐标（NaN/Inf）", code="invalid_cloud")
+    if not np.all(np.isfinite(base_points)) or not np.all(
+        np.isfinite(rescan_points_own)
+    ):
+        raise ChangeValidationError(
+            "加载点云", "点云包含非有限坐标（NaN/Inf）", code="invalid_cloud"
+        )
 
     roi = config["common_roi"]
     lo = np.asarray(roi[:3], dtype=np.float64)
     hi = np.asarray(roi[3:], dtype=np.float64)
     tolerance_m = params["tolerance_mm"] / 1000.0
     base_in_roi = int(((base_points >= lo) & (base_points <= hi)).all(axis=1).sum())
-    rescan_in_roi = int(((rescan_points_own >= lo) & (rescan_points_own <= hi)).all(axis=1).sum())
+    rescan_in_roi = int(
+        ((rescan_points_own >= lo) & (rescan_points_own <= hi)).all(axis=1).sum()
+    )
     coverage_issues = []
     if base_in_roi == 0:
         coverage_issues.append(
-            {"code": "roi_not_covered_baseline", "message": "基准期点云在共同比较范围内没有点"}
+            {
+                "code": "roi_not_covered_baseline",
+                "message": "基准期点云在共同比较范围内没有点",
+            }
         )
     if rescan_in_roi == 0:
         coverage_issues.append(
-            {"code": "roi_not_covered_rescan", "message": "复扫期点云在共同比较范围内没有点"}
+            {
+                "code": "roi_not_covered_rescan",
+                "message": "复扫期点云在共同比较范围内没有点",
+            }
         )
     if coverage_issues:
-        raise ChangeValidationError("共同范围覆盖检查", "共同可观测 ROI 未被两期点云覆盖", coverage_issues, code="roi_not_covered")
+        raise ChangeValidationError(
+            "共同范围覆盖检查",
+            "共同可观测 ROI 未被两期点云覆盖",
+            coverage_issues,
+            code="roi_not_covered",
+        )
 
     tick("配准与固定参考区残差", 24, "计算固定参考区配准与残差（变化区域已排除）")
     matrix, registration = compute_registration(
@@ -1338,7 +1683,9 @@ def precheck(payload: dict[str, Any]) -> dict[str, Any]:
             "comparison_label": comparison["label"],
             "independent_rescan": comparison["independent_rescan"],
             "pending_real_rescan_label": (
-                PENDING_REAL_RESCAN_LABEL if config["station"].get("real_rescan_pending") else None
+                PENDING_REAL_RESCAN_LABEL
+                if config["station"].get("real_rescan_pending")
+                else None
             ),
             "params": config["params"],
             "common_roi": config["common_roi"],
@@ -1431,7 +1778,10 @@ def analyze_pair(
     base_colors = prepared["base_colors"]
     rescan_colors = prepared["rescan_colors"]
     roi = config["common_roi"]
-    bounds = (np.asarray(roi[:3], dtype=np.float64), np.asarray(roi[3:], dtype=np.float64))
+    bounds = (
+        np.asarray(roi[:3], dtype=np.float64),
+        np.asarray(roi[3:], dtype=np.float64),
+    )
     lo, hi = bounds
     origin = (lo + hi) * 0.5
     voxel_m = params["voxel_mm"] / 1000.0
@@ -1440,14 +1790,20 @@ def analyze_pair(
     csc, _ = _compare_module()
 
     mark = time.time()
-    tick("裁剪共同 ROI 与体素采样", 40, f"ROI {roi}；体素 {params['voxel_mm']} mm；容差 {params['tolerance_mm']} mm")
+    tick(
+        "裁剪共同 ROI 与体素采样",
+        40,
+        f"ROI {roi}；体素 {params['voxel_mm']} mm；容差 {params['tolerance_mm']} mm",
+    )
     cropped = []
     for points in (base_points, rescan_points):
         keep = ((points >= lo - tolerance_m) & (points <= hi + tolerance_m)).all(axis=1)
         cloud = csc.voxel_sample(points[keep] - origin, voxel_m)
         if not len(cloud):
             raise ChangeValidationError(
-                "共同范围覆盖检查", "两期点云都必须覆盖所选比较范围", code="roi_not_covered"
+                "共同范围覆盖检查",
+                "两期点云都必须覆盖所选比较范围",
+                code="roi_not_covered",
             )
         cropped.append(cloud)
     base_cloud, current_cloud = cropped
@@ -1460,10 +1816,14 @@ def analyze_pair(
 
     mark = time.time()
     tick("双向距离比较", 54, "基准期 → 复扫期（消失候选）最近邻匹配")
-    inside_base = ((base_cloud >= lo - origin) & (base_cloud <= hi - origin)).all(axis=1)
+    inside_base = ((base_cloud >= lo - origin) & (base_cloud <= hi - origin)).all(
+        axis=1
+    )
     removed_mask = inside_base & csc.unmatched(base_cloud, current_cloud, tolerance_m)
     tick("双向距离比较", 62, "复扫期 → 基准期（新增候选）最近邻匹配")
-    inside_current = ((current_cloud >= lo - origin) & (current_cloud <= hi - origin)).all(axis=1)
+    inside_current = (
+        (current_cloud >= lo - origin) & (current_cloud <= hi - origin)
+    ).all(axis=1)
     added_mask = inside_current & csc.unmatched(current_cloud, base_cloud, tolerance_m)
     removed_points = base_cloud[removed_mask]
     added_points = current_cloud[added_mask]
@@ -1476,11 +1836,20 @@ def analyze_pair(
     regions: list[dict[str, Any]] = []
     for index, region in enumerate(added_regions):
         regions.append(
-            _region_payload(region, origin, f"{run_id}-A{index + 1:02d}", "added", index + 1, params)
+            _region_payload(
+                region, origin, f"{run_id}-A{index + 1:02d}", "added", index + 1, params
+            )
         )
     for index, region in enumerate(removed_regions):
         regions.append(
-            _region_payload(region, origin, f"{run_id}-R{index + 1:02d}", "removed", index + 1, params)
+            _region_payload(
+                region,
+                origin,
+                f"{run_id}-R{index + 1:02d}",
+                "removed",
+                index + 1,
+                params,
+            )
         )
 
     tick("可见性与遮挡检查", 78, "检查候选区域在两期的相机视野与遮挡范围")
@@ -1495,9 +1864,35 @@ def analyze_pair(
         )
         region["visibility"] = visibility
         region["pending_review"] = bool(visibility["pending_review"])
-        region["pending_reason"] = "；".join(visibility["reasons"]) if visibility["reasons"] else None
+        region["pending_reason"] = (
+            "；".join(visibility["reasons"]) if visibility["reasons"] else None
+        )
 
-    tick("渲染证据与写入结果", 86, "生成同视角前后期点云截图与 change_report.json / changes.ply")
+    added_station = added_points + origin if len(added_points) else added_points
+    removed_station = removed_points + origin if len(removed_points) else removed_points
+    occupancy_result = None
+    if config.get("occupancy_mode") and config.get("occupancy"):
+        tick("检修区占用分析", 82, "按检修区边界/视线遮挡/未观测区域归类候选")
+        from . import occupancy_inspection as occ_mod  # noqa: WPS433 (late import)
+
+        occupancy_result = occ_mod.apply_occupancy(
+            config,
+            base_points,
+            rescan_points,
+            added_station,
+            removed_station,
+            regions,
+            registration,
+            baseline_public,
+            rescan_public,
+            config["occluded_rois"],
+        )
+
+    tick(
+        "渲染证据与写入结果",
+        86,
+        "生成同视角前后期点云截图与 change_report.json / changes.ply",
+    )
     mark = time.time()
     run_dir = RUNS_DIR / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -1506,7 +1901,11 @@ def analyze_pair(
     camera = None
     for candidate_capture in (rescan_public, baseline_public):
         for pose in candidate_capture.get("camera_poses") or []:
-            if isinstance(pose, dict) and pose.get("position") and (pose.get("look_at") or pose.get("target")):
+            if (
+                isinstance(pose, dict)
+                and pose.get("position")
+                and (pose.get("look_at") or pose.get("target"))
+            ):
                 camera = {
                     "position": pose.get("position"),
                     "look_at": pose.get("look_at") or pose.get("target"),
@@ -1521,12 +1920,14 @@ def analyze_pair(
         camera = _default_camera(base_points, roi)
 
     watermark = None
-    if comparison["kind"] == COMPARISON_SYNTHETIC:
+    if occupancy_result and comparison["is_synthetic"]:
+        watermark = "SYNTHETIC OCCUPANCY TEST DATA - NOT REAL RESCAN"
+    elif occupancy_result:
+        watermark = None
+    elif comparison["kind"] == COMPARISON_SYNTHETIC:
         watermark = "SYNTHETIC SHIFT SAMPLE - NOT REAL RESCAN"
     elif comparison["kind"] == COMPARISON_SAME_PERIOD:
         watermark = "SAME-PERIOD GEOMETRY COMPARISON - NOT REAL CHANGE"
-    added_station = added_points + origin if len(added_points) else added_points
-    removed_station = removed_points + origin if len(removed_points) else removed_points
     for region in regions:
         region_tag = region["id"]
         bbox_lo = np.asarray(region["min_m"], dtype=np.float64) - 0.02
@@ -1545,6 +1946,8 @@ def analyze_pair(
             f"{region_tag} {region['label']} · center {region['center_m']} m · "
             f"voxel {params['voxel_mm']} mm / tol {params['tolerance_mm']} mm / min {params['min_voxels']}"
         )
+        if region.get("sightline"):
+            subtitle_region += f" · 视线 {region['sightline'].get('label')}"
         render_evidence_image(
             baseline_image,
             [{"points": base_points, "colors": base_colors, "radius": 1}],
@@ -1570,8 +1973,18 @@ def analyze_pair(
         render_evidence_image(
             overlay_image,
             [
-                {"points": base_points, "colors": base_colors, "radius": 1, "alpha": 0.55},
-                {"points": rescan_points, "colors": rescan_colors, "radius": 1, "alpha": 0.75},
+                {
+                    "points": base_points,
+                    "colors": base_colors,
+                    "radius": 1,
+                    "alpha": 0.55,
+                },
+                {
+                    "points": rescan_points,
+                    "colors": rescan_colors,
+                    "radius": 1,
+                    "alpha": 0.75,
+                },
             ],
             camera,
             title=f"变化叠加 · {baseline_public.get('label')} ↔ {rescan_public.get('label')}",
@@ -1607,11 +2020,19 @@ def analyze_pair(
             "pending_review": region["pending_review"],
             "pending_reason": region["pending_reason"],
             "visibility": region["visibility"],
+            "sightline": region.get("sightline"),
+            "in_inspection_zone": region.get("in_inspection_zone"),
+            "zone_scope": region.get("zone_scope"),
+            "occupancy_candidate": region.get("occupancy_candidate"),
+            "recommended_review": region.get("recommended_review"),
+            "evidence": region.get("evidence"),
         }
         for region in regions
     ]
     added_regions_report = [item for item in report_regions if item["type"] == "added"]
-    removed_regions_report = [item for item in report_regions if item["type"] == "removed"]
+    removed_regions_report = [
+        item for item in report_regions if item["type"] == "removed"
+    ]
     report = {
         "before": baseline_public.get("point_cloud"),
         "after": rescan_public.get("point_cloud"),
@@ -1665,6 +2086,8 @@ def analyze_pair(
         "applied_params": params,
         "station_formal_params": station.get("formal_params"),
         "threshold_calibration": station.get("threshold_calibration"),
+        "occupancy": occupancy_result,
+        "occupancy_mode": bool(occupancy_result),
         "candidates": report_regions,
         "synthetic": synthetic,
         "engine_version": ENGINE_VERSION,
@@ -1672,11 +2095,19 @@ def analyze_pair(
         "status_note": "待复核状态由人工复核更新；合成移位样例与同一期几何对照不代表现场双期变化；未提供独立测量时不报告位置误差。",
     }
     report_path = run_dir / "change_report.json"
-    report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    report_path.write_text(
+        json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
     changes_ply = run_dir / "changes.ply"
     csc.write_change_ply(changes_ply, origin, added_points, removed_points)
     preview_path = run_dir / "index.html"
-    csc.preview(preview_path, stable, added_points, removed_points, [len(added_regions), len(removed_regions)])
+    csc.preview(
+        preview_path,
+        stable,
+        added_points,
+        removed_points,
+        [len(added_regions), len(removed_regions)],
+    )
     stamp("evidence_and_write_ms", mark)
 
     duration_ms = round((time.time() - started) * 1000.0, 1)
@@ -1707,10 +2138,34 @@ def analyze_pair(
         "duration_ms": duration_ms,
         "timings": timings,
     }
+    if occupancy_result:
+        summary.update(
+            {
+                "occupancy_mode": True,
+                "occupancy_status": occupancy_result.get("status"),
+                "occupancy_candidate_count": occupancy_result.get(
+                    "occupancy_candidate_count"
+                ),
+                "outside_change_count": occupancy_result.get("outside_change_count"),
+                "visible_candidate_count": occupancy_result.get(
+                    "visible_candidate_count"
+                ),
+                "unobserved_ratio": occupancy_result.get("unobserved_ratio"),
+                "need_rescan": occupancy_result.get("need_rescan"),
+                "need_retake": occupancy_result.get("need_retake"),
+                "baseline_version": occupancy_result.get("baseline_version_id"),
+                "threshold_version": occupancy_result.get("threshold_version"),
+                "acquisition_route": occupancy_result.get("acquisition_route"),
+            }
+        )
     tick(
         "完成",
         100,
-        f"新增候选 {summary['added_count']} 处，消失候选 {summary['removed_count']} 处，待复核 {pending_count} 处",
+        (
+            f"{occupancy_result['status']}：区内占用候选 {occupancy_result['occupancy_candidate_count']} 处，待补拍区域 {len(occupancy_result['unobserved_areas'])} 处"
+            if occupancy_result
+            else f"新增候选 {summary['added_count']} 处，消失候选 {summary['removed_count']} 处，待复核 {pending_count} 处"
+        ),
     )
     return {
         "run_id": run_id,
@@ -1728,6 +2183,8 @@ def analyze_pair(
         "comparison": comparison,
         "comparison_label": comparison["label"],
         "independent_rescan": comparison["independent_rescan"],
+        "occupancy": occupancy_result,
+        "occupancy_mode": bool(occupancy_result),
         "station_formal_params": station.get("formal_params"),
         "threshold_calibration": station.get("threshold_calibration"),
         "report_path": _relative(report_path),
@@ -1746,31 +2203,52 @@ def register_capture(entry: dict[str, Any]) -> dict[str, Any]:
     capture_id = str(entry.get("id") or "").strip() or f"capture-{uuid.uuid4().hex[:8]}"
     station_id = str(entry.get("station_id") or "").strip()
     if not station_id:
-        raise ChangeValidationError("采集清单", "导入采集必须指定工位 ID", code="missing_station")
+        raise ChangeValidationError(
+            "采集清单", "导入采集必须指定工位 ID", code="missing_station"
+        )
     registry = load_registry()
     if not any(station.get("id") == station_id for station in registry["stations"]):
         raise ChangeValidationError(
-            "采集清单", f"工位不存在：{station_id}（请先登记工位或选择已有工位）", code="station_not_found"
+            "采集清单",
+            f"工位不存在：{station_id}（请先登记工位或选择已有工位）",
+            code="station_not_found",
         )
     point_cloud = str(entry.get("point_cloud") or "").strip()
     if not point_cloud:
-        raise ChangeValidationError("采集清单", "缺少点云路径", code="missing_point_cloud")
+        raise ChangeValidationError(
+            "采集清单", "缺少点云路径", code="missing_point_cloud"
+        )
     resolved = _resolve_data_file(point_cloud)
     points, _ = load_ply(resolved)
     boxes = [
-        [float(points[:, 0].min()), float(points[:, 1].min()), float(points[:, 2].min())],
-        [float(points[:, 0].max()), float(points[:, 1].max()), float(points[:, 2].max())],
+        [
+            float(points[:, 0].min()),
+            float(points[:, 1].min()),
+            float(points[:, 2].min()),
+        ],
+        [
+            float(points[:, 0].max()),
+            float(points[:, 1].max()),
+            float(points[:, 2].max()),
+        ],
     ]
     station = next((s for s in registry["stations"] if s.get("id") == station_id), None)
     synthetic = bool(entry.get("synthetic", False))
     independent_rescan = bool(entry.get("independent_rescan", False))
     if independent_rescan and not synthetic:
         for existing in registry["captures"]:
-            if existing.get("station_id") != station_id or existing.get("id") == capture_id:
+            if (
+                existing.get("station_id") != station_id
+                or existing.get("id") == capture_id
+            ):
                 continue
             existing_cloud = str(existing.get("point_cloud") or "").strip()
             try:
-                existing_resolved = _resolve_data_file(existing_cloud, must_exist=False) if existing_cloud else None
+                existing_resolved = (
+                    _resolve_data_file(existing_cloud, must_exist=False)
+                    if existing_cloud
+                    else None
+                )
             except ChangeValidationError:
                 existing_resolved = None
             if existing_resolved is not None and existing_resolved == resolved:
@@ -1804,7 +2282,9 @@ def register_capture(entry: dict[str, Any]) -> dict[str, Any]:
         "station_id": station_id,
         "period": str(entry.get("period") or "T1"),
         "label": str(entry.get("label") or capture_id),
-        "acquired_at": str(entry.get("acquired_at") or datetime.now(timezone.utc).isoformat()),
+        "acquired_at": str(
+            entry.get("acquired_at") or datetime.now(timezone.utc).isoformat()
+        ),
         "source": str(entry.get("source") or "本地导入已配准米制 PLY（来源待补充）"),
         "dataset": str(entry.get("dataset") or "CHANGE-IMPORTED"),
         "device_type": str(entry.get("device_type") or _default_device_type(entry)),
@@ -1814,22 +2294,36 @@ def register_capture(entry: dict[str, Any]) -> dict[str, Any]:
         "synthetic": synthetic,
         "point_cloud": _relative(resolved),
         "point_count": int(len(points)),
-        "bbox_m": {"min": [round(v, 4) for v in boxes[0]], "max": [round(v, 4) for v in boxes[1]]},
+        "bbox_m": {
+            "min": [round(v, 4) for v in boxes[0]],
+            "max": [round(v, 4) for v in boxes[1]],
+        },
         "photos": [str(item) for item in entry.get("photos") or []],
         "coordinate_system": str(
-            entry.get("coordinate_system") or (station.get("coordinate_system") if station else "")
+            entry.get("coordinate_system")
+            or (station.get("coordinate_system") if station else "")
         ),
         "units": str(entry.get("units") or "m"),
         "camera_poses": entry.get("camera_poses") or [],
         "occluded_rois": entry.get("occluded_rois") or [],
-        "transform": entry.get("transform") or {"type": "identity", "note": "导入时声明已配准到工位坐标"},
+        "transform": entry.get("transform")
+        or {"type": "identity", "note": "导入时声明已配准到工位坐标"},
+        "route": entry.get("route"),
+        "standpoint": entry.get("standpoint"),
         "measurement": entry.get("measurement"),
-        "note": str(entry.get("note") or "用户导入的已配准米制 PLY；坐标系与单位按导入表单记录。"),
+        "note": str(
+            entry.get("note")
+            or "用户导入的已配准米制 PLY；坐标系与单位按导入表单记录。"
+        ),
     }
     issues = _validate_capture_metadata(record, "导入采集")
     if issues:
-        raise ChangeValidationError("采集清单", "导入采集信息不完整", issues, code="invalid_capture_metadata")
-    registry["captures"] = [item for item in registry["captures"] if item.get("id") != capture_id]
+        raise ChangeValidationError(
+            "采集清单", "导入采集信息不完整", issues, code="invalid_capture_metadata"
+        )
+    registry["captures"] = [
+        item for item in registry["captures"] if item.get("id") != capture_id
+    ]
     registry["captures"].append(record)
     save_registry(registry)
     return _capture_public(record, station)
@@ -1850,9 +2344,13 @@ def save_threshold_calibration(
 ) -> dict[str, Any]:
     """Persist the T0→T1 calibrated parameter set as the station formal thresholds."""
     registry = load_registry()
-    station = next((item for item in registry["stations"] if item.get("id") == station_id), None)
+    station = next(
+        (item for item in registry["stations"] if item.get("id") == station_id), None
+    )
     if station is None:
-        raise ChangeValidationError("采集清单", f"工位不存在：{station_id}", code="station_not_found")
+        raise ChangeValidationError(
+            "采集清单", f"工位不存在：{station_id}", code="station_not_found"
+        )
     residuals = (registration or {}).get("residuals") or {}
     calibration = {
         "source_run_id": source_run_id,
@@ -1869,15 +2367,19 @@ def save_threshold_calibration(
             "max_m": residuals.get("max_m"),
             "inlier_ratio": residuals.get("inlier_ratio"),
         },
-        "registration_quality_threshold_p90_m": (registration or {}).get("quality_threshold_p90_m"),
+        "registration_quality_threshold_p90_m": (registration or {}).get(
+            "quality_threshold_p90_m"
+        ),
         "reference_rois": reference_rois,
         "exclude_rois": exclude_rois,
-        "static_false_alarm_regions": int((summary or {}).get("added_count", 0)) + int((summary or {}).get("removed_count", 0)),
+        "static_false_alarm_regions": int((summary or {}).get("added_count", 0))
+        + int((summary or {}).get("removed_count", 0)),
         "added_count": (summary or {}).get("added_count"),
         "removed_count": (summary or {}).get("removed_count"),
         "pending_count": (summary or {}).get("pending_count"),
         "duration_ms": (summary or {}).get("duration_ms"),
-        "note": note or "由 T0→T1 静止对照实测残差与静止误报确定；T0→T2 变化检测沿用同一组参数。",
+        "note": note
+        or "由 T0→T1 静止对照实测残差与静止误报确定；T0→T2 变化检测沿用同一组参数。",
     }
     station["formal_params"] = dict(params)
     station["threshold_calibration"] = calibration

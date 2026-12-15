@@ -26,7 +26,11 @@ OCCLUDED = "T3-occluded-B"
 
 
 def request_payload(rescan: str, **extra):
-    payload = {"station_id": STATION, "baseline_capture_id": BASE, "rescan_capture_id": rescan}
+    payload = {
+        "station_id": STATION,
+        "baseline_capture_id": BASE,
+        "rescan_capture_id": rescan,
+    }
     payload.update(extra)
     return payload
 
@@ -35,7 +39,9 @@ class ChangeAnalysisTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.registry = json.loads(ci.REGISTRY_PATH.read_text(encoding="utf-8"))
-        cls.station = next(item for item in cls.registry["stations"] if item["id"] == STATION)
+        cls.station = next(
+            item for item in cls.registry["stations"] if item["id"] == STATION
+        )
         cls.temp = tempfile.TemporaryDirectory(dir=ROOT / "data")
         temp_root = Path(cls.temp.name)
         cls.temp_evidence = temp_root / "evidence"
@@ -72,8 +78,12 @@ class ChangeAnalysisTests(unittest.TestCase):
         real = captures["iris2-T0-lidar"]
         self.assertFalse(real["synthetic"])
         self.assertIn("真实", real["source"])
-        self.assertEqual(real["point_cloud"], "data/scenes/iris2-zoneA-valve/lidar_reference.ply")
-        real_station = next(item for item in catalog["stations"] if item["id"] == "iris2-zoneA-valve")
+        self.assertEqual(
+            real["point_cloud"], "data/scenes/iris2-zoneA-valve/lidar_reference.ply"
+        )
+        real_station = next(
+            item for item in catalog["stations"] if item["id"] == "iris2-zoneA-valve"
+        )
         self.assertFalse(real_station["synthetic"])
 
     def test_precheck_reports_missing_items_without_touching_raw_data(self) -> None:
@@ -83,7 +93,9 @@ class ChangeAnalysisTests(unittest.TestCase):
         codes = {item["code"] for item in result["issues"]}
         self.assertIn("same_capture", codes)
         # Unknown capture keeps raw files untouched.
-        raw = ROOT / "data/changes/stations/toolbox-station-01/T0_baseline_toolbox_A.ply"
+        raw = (
+            ROOT / "data/changes/stations/toolbox-station-01/T0_baseline_toolbox_A.ply"
+        )
         before = raw.stat().st_size
         missing = ci.precheck(request_payload("not-exists"))
         self.assertFalse(missing["ok"])
@@ -91,14 +103,21 @@ class ChangeAnalysisTests(unittest.TestCase):
         self.assertTrue(raw.is_file())
         self.assertEqual(raw.stat().st_size, before)
         # Station mismatch between a synthetic baseline and a real capture.
-        mismatch = ci.precheck({"baseline_capture_id": BASE, "rescan_capture_id": "iris2-T0-lidar"})
+        mismatch = ci.precheck(
+            {"baseline_capture_id": BASE, "rescan_capture_id": "iris2-T0-lidar"}
+        )
         self.assertFalse(mismatch["ok"])
         self.assertIn("station_mismatch", {item["code"] for item in mismatch["issues"]})
         # ROI not covering the clouds.
-        uncovered = ci.precheck(request_payload(STATIC, common_roi=[10, 10, 10, 11, 11, 11]))
+        uncovered = ci.precheck(
+            request_payload(STATIC, common_roi=[10, 10, 10, 11, 11, 11])
+        )
         self.assertFalse(uncovered["ok"])
         uncovered_codes = {item["code"] for item in uncovered["issues"]}
-        self.assertTrue(any(code.startswith("roi_not_covered") for code in uncovered_codes), uncovered_codes)
+        self.assertTrue(
+            any(code.startswith("roi_not_covered") for code in uncovered_codes),
+            uncovered_codes,
+        )
         # Units mismatch reported explicitly (mutates a copy of the registry entry only).
         original = ci.load_registry
 
@@ -127,7 +146,9 @@ class ChangeAnalysisTests(unittest.TestCase):
         self.assertEqual(registration["quality"], "ok")
         self.assertLess(registration["residuals"]["p90_m"], 0.03)
         self.assertEqual(registration["mode"], "pre_registered")
-        self.assertTrue(any("重叠部分已剔除" in note for note in registration["note"].split("；")))
+        self.assertTrue(
+            any("重叠部分已剔除" in note for note in registration["note"].split("；"))
+        )
         result = ci.analyze_pair(request_payload(STATIC), "TEST-STATIC")
         self.assertEqual(result["summary"]["added_count"], 0)
         self.assertEqual(result["summary"]["removed_count"], 0)
@@ -152,13 +173,27 @@ class ChangeAnalysisTests(unittest.TestCase):
         truth_b = np.asarray(self.station["truth"]["toolbox_b_center_m"])
         added = next(item for item in result["regions"] if item["kind"] == "added")
         removed = next(item for item in result["regions"] if item["kind"] == "removed")
-        self.assertLess(float(np.linalg.norm(np.asarray(added["center_m"]) - truth_b)), 0.15)
-        self.assertLess(float(np.linalg.norm(np.asarray(removed["center_m"]) - truth_a)), 0.15)
+        self.assertLess(
+            float(np.linalg.norm(np.asarray(added["center_m"]) - truth_b)), 0.15
+        )
+        self.assertLess(
+            float(np.linalg.norm(np.asarray(removed["center_m"]) - truth_a)), 0.15
+        )
         # Unique ids, bbox, params and review status are mandatory per region.
         ids = {item["id"] for item in result["regions"]}
         self.assertEqual(len(ids), 2)
         for region in result["regions"]:
-            for key in ("id", "kind", "label", "center_m", "min_m", "max_m", "voxel_count", "params", "review_status"):
+            for key in (
+                "id",
+                "kind",
+                "label",
+                "center_m",
+                "min_m",
+                "max_m",
+                "voxel_count",
+                "params",
+                "review_status",
+            ):
                 self.assertIn(key, region)
             self.assertEqual(region["review_status"], "待复核")
             self.assertFalse(region["pending_review"])
@@ -173,9 +208,14 @@ class ChangeAnalysisTests(unittest.TestCase):
         registration = result["registration"]
         self.assertEqual(registration["quality"], "ok")
         self.assertLess(registration["residuals"]["p90_m"], 0.03)
-        self.assertEqual(registration["transform"]["rotation"], [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+        self.assertEqual(
+            registration["transform"]["rotation"],
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        )
         self.assertEqual(registration["transform"]["translation"], [0.0, 0.0, 0.0])
-        self.assertIn("地面固定参考区", [item["name"] for item in registration["reference_rois"]])
+        self.assertIn(
+            "地面固定参考区", [item["name"] for item in registration["reference_rois"]]
+        )
         self.assertIn("工具箱可能变化区域", registration["excluded_rois"][0]["name"])
         report = json.loads((ROOT / result["report_path"]).read_text(encoding="utf-8"))
         self.assertEqual(len(report["added_candidates"]), 1)
@@ -211,32 +251,77 @@ class ChangeAnalysisTests(unittest.TestCase):
             "max_m": [0.2, 0.4, 0.2],
         }
         baseline = {"camera_poses": [], "synthetic": True, "id": "b"}
-        away = {"id": "rescan", "camera_poses": [{"position": [5.0, 5.0, 5.0], "look_at": [5.0, 5.0, 0.0], "hfov_deg": 40.0}]}
-        registration = {"quality": "ok", "residuals": {"p90_m": 0.001}, "quality_threshold_p90_m": 0.05}
-        visible = ci.check_region_visibility(region, baseline, away, [], enabled=True, registration=registration)
+        away = {
+            "id": "rescan",
+            "camera_poses": [
+                {
+                    "position": [5.0, 5.0, 5.0],
+                    "look_at": [5.0, 5.0, 0.0],
+                    "hfov_deg": 40.0,
+                }
+            ],
+        }
+        registration = {
+            "quality": "ok",
+            "residuals": {"p90_m": 0.001},
+            "quality_threshold_p90_m": 0.05,
+        }
+        visible = ci.check_region_visibility(
+            region, baseline, away, [], enabled=True, registration=registration
+        )
         self.assertTrue(visible["pending_review"])
         self.assertEqual(visible["rescan_visible"], False)
-        self.assertTrue(any("复扫期相机视野未覆盖" in reason for reason in visible["reasons"]))
+        self.assertTrue(
+            any("复扫期相机视野未覆盖" in reason for reason in visible["reasons"])
+        )
         # Without camera poses and with a manual ROI the candidate is confirmable.
-        manual = ci.check_region_visibility(region, baseline, {"id": "rescan", "camera_poses": []}, [], enabled=True, registration=registration)
+        manual = ci.check_region_visibility(
+            region,
+            baseline,
+            {"id": "rescan", "camera_poses": []},
+            [],
+            enabled=True,
+            registration=registration,
+        )
         self.assertFalse(manual["pending_review"])
         self.assertIsNone(manual["rescan_visible"])
         # Registration quality insufficient forces every region pending.
         risky = dict(registration, quality="review_required")
-        poor = ci.check_region_visibility(region, baseline, {"id": "rescan", "camera_poses": []}, [], enabled=True, registration=risky)
+        poor = ci.check_region_visibility(
+            region,
+            baseline,
+            {"id": "rescan", "camera_poses": []},
+            [],
+            enabled=True,
+            registration=risky,
+        )
         self.assertTrue(poor["pending_review"])
         self.assertTrue(any("配准质量不足" in reason for reason in poor["reasons"]))
 
     def test_rigid_refinement_recovers_shift_and_excludes_change_area(self) -> None:
-        base_points, _ = ci.load_ply(ROOT / "data/changes/stations/toolbox-station-01/T0_baseline_toolbox_A.ply")
-        rescan_points, _ = ci.load_ply(ROOT / "data/changes/stations/toolbox-station-01/T2_change_rescan_toolbox_B.ply")
+        base_points, _ = ci.load_ply(
+            ROOT / "data/changes/stations/toolbox-station-01/T0_baseline_toolbox_A.ply"
+        )
+        rescan_points, _ = ci.load_ply(
+            ROOT
+            / "data/changes/stations/toolbox-station-01/T2_change_rescan_toolbox_B.ply"
+        )
         shift = np.array([0.06, -0.02, 0.03])
         shifted = rescan_points + shift
         reference = self.station["registration_reference_rois"]
         exclude = self.station["exclude_rois"]
-        _, before = ci.compute_registration(base_points, shifted, reference, exclude, mode="pre_registered", max_p90_m=0.03)
+        _, before = ci.compute_registration(
+            base_points,
+            shifted,
+            reference,
+            exclude,
+            mode="pre_registered",
+            max_p90_m=0.03,
+        )
         self.assertEqual(before["quality"], "review_required")
-        matrix, after = ci.compute_registration(base_points, shifted, reference, exclude, mode="refine", max_p90_m=0.03)
+        matrix, after = ci.compute_registration(
+            base_points, shifted, reference, exclude, mode="refine", max_p90_m=0.03
+        )
         self.assertEqual(after["quality"], "ok")
         self.assertLess(after["residuals"]["p90_m"], 0.03)
         self.assertGreater(before["residuals"]["p90_m"], after["residuals"]["p90_m"])
@@ -244,7 +329,9 @@ class ChangeAnalysisTests(unittest.TestCase):
         # Transform maps rescan -> baseline, so it should cancel the injected shift.
         self.assertTrue(np.allclose(estimated, -shift, atol=0.015), estimated)
         # Points inside the excluded toolbox area are removed from the reference mask.
-        mask = ci._mask_boxes(np.asarray([[0.0, 0.1, 0.2], [1.2, 0.5, -1.0]]), reference, exclude=exclude)
+        mask = ci._mask_boxes(
+            np.asarray([[0.0, 0.1, 0.2], [1.2, 0.5, -1.0]]), reference, exclude=exclude
+        )
         self.assertFalse(mask[0])
         self.assertTrue(mask[1])
 
@@ -253,14 +340,18 @@ class ChangeAnalysisTests(unittest.TestCase):
         captures = {item["id"]: item for item in registry["captures"]}
         stations = {item["id"]: item for item in registry["stations"]}
         synthetic = ci.comparison_classification(
-            captures["T0-baseline-A"], captures["T2-moved-B"], stations["toolbox-station-01"]
+            captures["T0-baseline-A"],
+            captures["T2-moved-B"],
+            stations["toolbox-station-01"],
         )
         self.assertEqual(synthetic["kind"], ci.COMPARISON_SYNTHETIC)
         self.assertEqual(synthetic["label"], "合成移位样例")
         self.assertFalse(synthetic["independent_rescan"])
         self.assertTrue(synthetic["is_synthetic"])
         same_period = ci.comparison_classification(
-            captures["iris2-T0-lidar"], captures["iris2-T0-vggt4"], stations["iris2-zoneA-valve"]
+            captures["iris2-T0-lidar"],
+            captures["iris2-T0-vggt4"],
+            stations["iris2-zoneA-valve"],
         )
         self.assertEqual(same_period["kind"], ci.COMPARISON_SAME_PERIOD)
         self.assertEqual(same_period["label"], "同一期几何对照")
@@ -296,12 +387,16 @@ class ChangeAnalysisTests(unittest.TestCase):
             {"id": STATION, "synthetic": False},
         )
         self.assertEqual(not_independent["kind"], ci.COMPARISON_SAME_PERIOD)
-        public = ci._capture_public(captures["T2-moved-B"], stations["toolbox-station-01"])
+        public = ci._capture_public(
+            captures["T2-moved-B"], stations["toolbox-station-01"]
+        )
         self.assertEqual(public["independent_rescan_label"], "否 · 合成移位样例")
         self.assertTrue(public["device_type"])
         self.assertEqual(public["independent_rescan"], False)
         independent_public = ci._capture_public(rescan_real, {"id": STATION})
-        self.assertEqual(independent_public["independent_rescan_label"], "是 · 独立复扫")
+        self.assertEqual(
+            independent_public["independent_rescan_label"], "是 · 独立复扫"
+        )
         self.assertEqual(independent_public["independent_rescan"], True)
 
     def test_real_station_pending_requirements(self) -> None:
@@ -316,7 +411,9 @@ class ChangeAnalysisTests(unittest.TestCase):
         self.assertEqual(pending["status_label"], "待补采真实复扫")
         self.assertTrue(pending["data_dir"].endswith("real-station-01"))
         self.assertGreaterEqual(len(pending["required_files"]), 4)
-        self.assertEqual([item["period"] for item in pending["planned_captures"]], ["T0", "T1", "T2"])
+        self.assertEqual(
+            [item["period"] for item in pending["planned_captures"]], ["T0", "T1", "T2"]
+        )
         station_dir = ROOT / pending["data_dir"]
         self.assertTrue((station_dir / "README.md").is_file())
         self.assertTrue((station_dir / "manifest.template.json").is_file())
@@ -328,10 +425,17 @@ class ChangeAnalysisTests(unittest.TestCase):
 
         def small_cloud(_path):
             grid = np.array(
-                [[x, y, z] for x in np.linspace(-1.2, 1.0, 11) for y in np.linspace(0.6, 2.0, 11) for z in np.linspace(1.5, 3.1, 11)],
+                [
+                    [x, y, z]
+                    for x in np.linspace(-1.2, 1.0, 11)
+                    for y in np.linspace(0.6, 2.0, 11)
+                    for z in np.linspace(1.5, 3.1, 11)
+                ],
                 dtype=np.float64,
             )
-            return grid, np.tile(np.array([[120, 130, 140]], dtype=np.uint8), (len(grid), 1))
+            return grid, np.tile(
+                np.array([[120, 130, 140]], dtype=np.uint8), (len(grid), 1)
+            )
 
         ci.load_ply = small_cloud  # type: ignore[assignment]
         try:
@@ -345,7 +449,9 @@ class ChangeAnalysisTests(unittest.TestCase):
         finally:
             ci.load_ply = original_load  # type: ignore[assignment]
         self.assertTrue(result["ok"], result)
-        self.assertEqual(result["resolved"]["comparison"]["kind"], ci.COMPARISON_SAME_PERIOD)
+        self.assertEqual(
+            result["resolved"]["comparison"]["kind"], ci.COMPARISON_SAME_PERIOD
+        )
         self.assertEqual(result["resolved"]["comparison"]["label"], "同一期几何对照")
         codes = {item["code"] for item in result["warnings"]}
         self.assertIn("same_period_geometry", codes)
@@ -353,7 +459,9 @@ class ChangeAnalysisTests(unittest.TestCase):
         synthetic = ci.precheck(request_payload(STATIC))
         self.assertTrue(synthetic["ok"])
         self.assertEqual(synthetic["resolved"]["comparison"]["label"], "合成移位样例")
-        self.assertIn("synthetic_test_data", {item["code"] for item in synthetic["warnings"]})
+        self.assertIn(
+            "synthetic_test_data", {item["code"] for item in synthetic["warnings"]}
+        )
 
     def test_independent_rescan_rejects_duplicate_source(self) -> None:
         registry_backup = ci.REGISTRY_PATH.read_text(encoding="utf-8")
@@ -388,10 +496,16 @@ class ChangeAnalysisTests(unittest.TestCase):
             }
             with self.assertRaises(ci.ChangeValidationError) as duplicate:
                 ci.register_capture(baseline_entry)
-            self.assertIn("duplicate_rescan_source", {item["code"] for item in duplicate.exception.issues})
+            self.assertIn(
+                "duplicate_rescan_source",
+                {item["code"] for item in duplicate.exception.issues},
+            )
             fresh_cloud = temp_root / "fresh_rescan.ply"
             fresh_cloud.write_bytes(
-                (ROOT / "data/changes/stations/toolbox-station-01/T2_change_rescan_toolbox_B.ply").read_bytes()
+                (
+                    ROOT
+                    / "data/changes/stations/toolbox-station-01/T2_change_rescan_toolbox_B.ply"
+                ).read_bytes()
             )
             same_batch = dict(
                 baseline_entry,
@@ -402,7 +516,10 @@ class ChangeAnalysisTests(unittest.TestCase):
             )
             with self.assertRaises(ci.ChangeValidationError) as batch_error:
                 ci.register_capture(same_batch)
-            self.assertIn("not_independent_rescan", {item["code"] for item in batch_error.exception.issues})
+            self.assertIn(
+                "not_independent_rescan",
+                {item["code"] for item in batch_error.exception.issues},
+            )
         finally:
             ci.REGISTRY_PATH = old_registry_path
             ci.CHANGES_DIR = old_changes_dir
@@ -415,7 +532,9 @@ class ChangeAnalysisTests(unittest.TestCase):
         import importlib.util
 
         script_path = ROOT / "scripts" / "prepare_real_change_station.py"
-        spec = importlib.util.spec_from_file_location("prepare_real_change_station_test", script_path)
+        spec = importlib.util.spec_from_file_location(
+            "prepare_real_change_station_test", script_path
+        )
         module = importlib.util.module_from_spec(spec)
         assert spec and spec.loader
         spec.loader.exec_module(module)
@@ -430,10 +549,18 @@ class ChangeAnalysisTests(unittest.TestCase):
                 "units": "m",
                 "common_roi": [-1.7, 0.0, -1.3, 1.65, 1.9, 1.2],
                 "registration_reference_rois": [
-                    {"name": "地面固定参考区", "min": [-1.7, 0.0, -1.3], "max": [1.65, 0.08, 1.2]}
+                    {
+                        "name": "地面固定参考区",
+                        "min": [-1.7, 0.0, -1.3],
+                        "max": [1.65, 0.08, 1.2],
+                    }
                 ],
                 "exclude_rois": [
-                    {"name": "变化区", "min": [-0.95, 0.0, -0.05], "max": [0.8, 0.48, 0.65]}
+                    {
+                        "name": "变化区",
+                        "min": [-0.95, 0.0, -0.05],
+                        "max": [0.8, 0.48, 0.65],
+                    }
                 ],
             },
             "captures": [
@@ -485,11 +612,15 @@ class ChangeAnalysisTests(unittest.TestCase):
         validated, issues = module.validate_manifest(manifest)
         self.assertEqual(issues, [])
         self.assertEqual(validated["station"]["id"], "real-station-01")
-        self.assertEqual([item["period"] for item in validated["captures"]], ["T0", "T1", "T2"])
+        self.assertEqual(
+            [item["period"] for item in validated["captures"]], ["T0", "T1", "T2"]
+        )
         self.assertTrue(validated["captures"][1]["independent_rescan"])
         # Reusing the baseline point cloud or photos for a "rescan" must be rejected.
         duplicated = json.loads(json.dumps(manifest))
-        duplicated["captures"][1]["point_cloud"] = duplicated["captures"][0]["point_cloud"]
+        duplicated["captures"][1]["point_cloud"] = duplicated["captures"][0][
+            "point_cloud"
+        ]
         duplicated["captures"][1]["photos"] = duplicated["captures"][0]["photos"]
         _, bad_issues = module.validate_manifest(duplicated)
         joined = " ".join(item["message"] for item in bad_issues)
@@ -503,7 +634,13 @@ class ChangeAnalysisTests(unittest.TestCase):
         # End-to-end import into a temporary registry (raw files stay untouched).
         registry_backup = ci.REGISTRY_PATH.read_text(encoding="utf-8")
         temp_dir = tempfile.TemporaryDirectory(dir=ROOT / "data")
-        old_paths = (ci.REGISTRY_PATH, ci.CHANGES_DIR, ci.STATIONS_DIR, ci.UPLOADS_DIR, ci.PHOTOS_DIR)
+        old_paths = (
+            ci.REGISTRY_PATH,
+            ci.CHANGES_DIR,
+            ci.STATIONS_DIR,
+            ci.UPLOADS_DIR,
+            ci.PHOTOS_DIR,
+        )
         try:
             temp_root = Path(temp_dir.name)
             ci.CHANGES_DIR = temp_root
@@ -513,12 +650,18 @@ class ChangeAnalysisTests(unittest.TestCase):
             ci.PHOTOS_DIR = temp_root / "photos"
             ci.REGISTRY_PATH.write_text(registry_backup, encoding="utf-8")
             manifest_path = temp_root / "manifest.json"
-            manifest_path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+            manifest_path.write_text(
+                json.dumps(manifest, ensure_ascii=False), encoding="utf-8"
+            )
             imported = module.import_manifest(manifest_path)
             self.assertTrue(imported["ok"])
             self.assertEqual(imported["captures"], ["real-T0", "real-T1", "real-T2"])
             persisted = json.loads(ci.REGISTRY_PATH.read_text(encoding="utf-8"))
-            station_row = next(item for item in persisted["stations"] if item["id"] == "real-station-01")
+            station_row = next(
+                item
+                for item in persisted["stations"]
+                if item["id"] == "real-station-01"
+            )
             self.assertEqual(station_row["default_baseline_id"], "real-T0")
             self.assertEqual(station_row["default_rescan_id"], "real-T1")
             capture_rows = {item["id"]: item for item in persisted["captures"]}
@@ -527,7 +670,13 @@ class ChangeAnalysisTests(unittest.TestCase):
             self.assertTrue(capture_rows["real-T2"]["independent_rescan"])
             self.assertEqual(capture_rows["real-T2"]["device_type"], "LiDAR")
         finally:
-            ci.REGISTRY_PATH, ci.CHANGES_DIR, ci.STATIONS_DIR, ci.UPLOADS_DIR, ci.PHOTOS_DIR = old_paths
+            (
+                ci.REGISTRY_PATH,
+                ci.CHANGES_DIR,
+                ci.STATIONS_DIR,
+                ci.UPLOADS_DIR,
+                ci.PHOTOS_DIR,
+            ) = old_paths
             temp_dir.cleanup()
 
     def test_register_capture_and_basic_metadata_validation(self) -> None:
@@ -560,12 +709,18 @@ class ChangeAnalysisTests(unittest.TestCase):
             self.assertGreater(capture["point_count"], 1000)
             self.assertTrue(capture["available"])
             saved = ci.load_registry()
-            self.assertTrue(any(item["id"] == "imported-T2" for item in saved["captures"]))
+            self.assertTrue(
+                any(item["id"] == "imported-T2" for item in saved["captures"])
+            )
             with self.assertRaises(ci.ChangeValidationError) as error:
                 ci.register_capture(dict(entry, id="bad-units", units="mm"))
-            self.assertIn("units_not_metric", {item["code"] for item in error.exception.issues})
+            self.assertIn(
+                "units_not_metric", {item["code"] for item in error.exception.issues}
+            )
             with self.assertRaises(ci.ChangeValidationError):
-                ci.register_capture(dict(entry, id="missing-station", station_id="unknown-station"))
+                ci.register_capture(
+                    dict(entry, id="missing-station", station_id="unknown-station")
+                )
         finally:
             ci.REGISTRY_PATH = old_registry_path
             ci.CHANGES_DIR = old_changes_dir
@@ -625,7 +780,9 @@ class ChangeRunApiTests(unittest.TestCase):
         with sqlite3.connect(main.DB_PATH) as conn:
             conn.row_factory = sqlite3.Row
             run_rows = conn.execute("SELECT * FROM change_runs").fetchall()
-            region_rows = conn.execute("SELECT * FROM change_regions ORDER BY id").fetchall()
+            region_rows = conn.execute(
+                "SELECT * FROM change_regions ORDER BY id"
+            ).fetchall()
             inspection_rows = conn.execute("SELECT * FROM inspections").fetchall()
         conn.close()
         self.assertEqual(len(run_rows), 1)
@@ -651,42 +808,66 @@ class ChangeRunApiTests(unittest.TestCase):
         self.assertEqual(replay["id"], detail["id"])
         self.assertTrue(replay.get("idempotent_replay"))
         with sqlite3.connect(main.DB_PATH) as conn:
-            self.assertEqual(conn.execute("SELECT COUNT(*) FROM change_runs").fetchone()[0], 1)
-            self.assertEqual(conn.execute("SELECT COUNT(*) FROM inspections").fetchone()[0], 2)
-            self.assertEqual(conn.execute("SELECT COUNT(*) FROM change_regions").fetchone()[0], 2)
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM change_runs").fetchone()[0], 1
+            )
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM inspections").fetchone()[0], 2
+            )
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM change_regions").fetchone()[0], 2
+            )
         conn.close()
 
         # Review status persists to change_regions, inspections and report json.
         reviewed = main.changes_region_review(
-            detail["id"], added["id"], main.ChangeRegionReviewRequest(review_status="确认变化")
+            detail["id"],
+            added["id"],
+            main.ChangeRegionReviewRequest(review_status="确认变化"),
         )
-        updated_added = next(item for item in reviewed["regions"] if item["id"] == added["id"])
+        updated_added = next(
+            item for item in reviewed["regions"] if item["id"] == added["id"]
+        )
         self.assertEqual(updated_added["review_status"], "确认变化")
         self.assertIsNotNone(updated_added["reviewed_at"])
-        report = json.loads((ROOT / reviewed["report_path"]).read_text(encoding="utf-8"))
-        report_region = next(item for item in report["candidates"] if item["id"] == added["id"])
+        report = json.loads(
+            (ROOT / reviewed["report_path"]).read_text(encoding="utf-8")
+        )
+        report_region = next(
+            item for item in report["candidates"] if item["id"] == added["id"]
+        )
         self.assertEqual(report_region["review_status"], "确认变化")
         record_detail = main.get_inspection(added["record_id"])
         self.assertEqual(record_detail["review_status"], "已完成")
         self.assertEqual(record_detail["details"]["review_status"], "确认变化")
         false_positive = main.changes_region_review(
-            detail["id"], removed["id"], main.ChangeRegionReviewRequest(review_status="判为误报")
+            detail["id"],
+            removed["id"],
+            main.ChangeRegionReviewRequest(review_status="判为误报"),
         )
         self.assertEqual(
-            next(item for item in false_positive["regions"] if item["id"] == removed["id"])["review_status"],
+            next(
+                item
+                for item in false_positive["regions"]
+                if item["id"] == removed["id"]
+            )["review_status"],
             "判为误报",
         )
 
         # Confirm the added/removed pair belongs to one move.
         paired = main.changes_move_pair(
             detail["id"],
-            main.ChangeMovePairRequest(added_region_id=added["id"], removed_region_id=removed["id"]),
+            main.ChangeMovePairRequest(
+                added_region_id=added["id"], removed_region_id=removed["id"]
+            ),
         )
         self.assertEqual(len(paired["pairs"]), 1)
         pair = paired["pairs"][0]
         self.assertAlmostEqual(pair["displacement_m"], 1.05, delta=0.08)
         self.assertEqual(len(pair["delta_m"]), 3)
-        paired_added = next(item for item in paired["regions"] if item["id"] == added["id"])
+        paired_added = next(
+            item for item in paired["regions"] if item["id"] == added["id"]
+        )
         self.assertEqual(paired_added["pair"]["paired_region_id"], removed["id"])
         report = json.loads((ROOT / paired["report_path"]).read_text(encoding="utf-8"))
         self.assertEqual(report["pairs"][0]["added_region_id"], added["id"])
@@ -694,7 +875,9 @@ class ChangeRunApiTests(unittest.TestCase):
         with self.assertRaises(main.HTTPException) as error:
             main.changes_move_pair(
                 detail["id"],
-                main.ChangeMovePairRequest(added_region_id=added["id"], removed_region_id=added["id"]),
+                main.ChangeMovePairRequest(
+                    added_region_id=added["id"], removed_region_id=added["id"]
+                ),
             )
         self.assertEqual(error.exception.status_code, 404)
 
@@ -728,15 +911,24 @@ class ChangeRunApiTests(unittest.TestCase):
         )
         pre = main.changes_precheck(bad_payload)
         self.assertFalse(pre["ok"])
-        self.assertTrue(any(item["code"].startswith("roi_not_covered") for item in pre["issues"]))
+        self.assertTrue(
+            any(item["code"].startswith("roi_not_covered") for item in pre["issues"])
+        )
         started = main.changes_start_run(bad_payload)
         detail = self.wait_run(started["id"])
         self.assertEqual(detail["status"], "failed")
         self.assertEqual(detail["error"]["stage"], "共同范围覆盖检查")
-        self.assertTrue(any(item["code"].startswith("roi_not_covered") for item in detail["error"]["issues"]))
+        self.assertTrue(
+            any(
+                item["code"].startswith("roi_not_covered")
+                for item in detail["error"]["issues"]
+            )
+        )
         self.assertEqual(detail["regions"], [])
         with sqlite3.connect(main.DB_PATH) as conn:
-            self.assertEqual(conn.execute("SELECT COUNT(*) FROM inspections").fetchone()[0], 0)
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM inspections").fetchone()[0], 0
+            )
         conn.close()
         # Retrying the same failed data/params reuses the same history row.
         retry = main.changes_start_run(bad_payload)
@@ -744,14 +936,18 @@ class ChangeRunApiTests(unittest.TestCase):
         retry_detail = self.wait_run(retry["id"])
         self.assertEqual(retry_detail["status"], "failed")
         with sqlite3.connect(main.DB_PATH) as conn:
-            self.assertEqual(conn.execute("SELECT COUNT(*) FROM change_runs").fetchone()[0], 1)
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM change_runs").fetchone()[0], 1
+            )
         conn.close()
 
     def test_validation_error_returns_structured_422_detail(self) -> None:
         with self.assertRaises(main.HTTPException) as error:
             main.changes_start_run(
                 main.ChangeRunRequest(
-                    station_id=STATION, baseline_capture_id=BASE, rescan_capture_id="missing-capture"
+                    station_id=STATION,
+                    baseline_capture_id=BASE,
+                    rescan_capture_id="missing-capture",
                 )
             )
         self.assertEqual(error.exception.status_code, 422)
@@ -801,7 +997,9 @@ class ChangeRunApiTests(unittest.TestCase):
             self.assertTrue(calibration["reference_rois"])
             self.assertTrue(calibration["exclude_rois"])
             persisted = json.loads(temp_registry.read_text(encoding="utf-8"))
-            station_row = next(item for item in persisted["stations"] if item["id"] == STATION)
+            station_row = next(
+                item for item in persisted["stations"] if item["id"] == STATION
+            )
             self.assertEqual(station_row["formal_params"]["min_voxels"], 8)
             self.assertIn("threshold_calibration", station_row)
             with self.assertRaises(main.HTTPException) as missing:

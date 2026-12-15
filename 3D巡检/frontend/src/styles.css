@@ -413,3 +413,42 @@
 .change-calibration{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;border:1px solid #1d3039;border-radius:7px;background:#0a161f;padding:6px 8px;margin:6px 0;font-size:9px;line-height:1.5}
 .change-calibration small{flex:1;min-width:180px;color:#92a8ac}
 .change-calibration .tool-button{height:29px;font-size:9px;display:flex;align-items:center;gap:5px;border:1px solid #2a4652;border-radius:7px;background:#0f2029;color:#bfd6d8;padding:0 8px;white-space:nowrap}
+.change-review-pill.retake{color:#ffcf8a;border-color:#7a5c2e;background:#2a2114}
+.change-review-button.retake:hover,.change-review-button.retake.active{border-color:#7a5c2e;color:#ffcf8a;background:#2a2114}
+.change-occupancy-summary{display:flex;flex-direction:column;gap:4px;border:1px solid #2b4a44;border-radius:7px;background:#0b1d1c;padding:7px 9px;margin:6px 0;font-size:9px;line-height:1.55;color:#b9d6d2}
+.change-occupancy-summary small{display:block;color:#9fc2bd}
+.change-occupancy-summary b{color:#d9efe9}
+.change-occupancy-result{display:flex;flex-direction:column;gap:5px;border:1px solid #2a4652;border-radius:8px;background:#0b1821;padding:8px 9px;margin:6px 0;font-size:9px;line-height:1.55}
+.change-occupancy-result.failed{border-color:#6b443c;background:#1e1413}
+.change-occupancy-status{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.occ-status-pill{font-size:10px;font-weight:700;padding:3px 9px;border-radius:999px;border:1px solid #2f665a;background:#102d29;color:#8fe4c5}
+.occ-status-pill.candidate{border-color:#8a5a35;background:#2a1b10;color:#ffc48a}
+.occ-status-pill.insufficient{border-color:#7a6338;background:#231c10;color:#f5d08c}
+.occ-status-pill.failed{border-color:#8c4c45;background:#2f1d1c;color:#ffb4aa}
+.occ-status-pill.empty{border-color:#2f665a;background:#102d29;color:#8fe4c5}
+.occ-warning-pill{font-size:8px;padding:2px 6px;border-radius:999px;border:1px solid #8c4c45;background:#2f1d1c;color:#ffb4aa;display:inline-flex;align-items:center;gap:3px}
+.change-occupancy-metrics{display:flex;flex-wrap:wrap;gap:4px}
+.change-occupancy-metrics span{font-size:8px;border:1px solid #223a44;border-radius:5px;padding:2px 6px;background:#0d1c25;color:#a6c2c5}
+.change-occupancy-reasons{margin:0;padding-left:15px;display:flex;flex-direction:column;gap:2px;color:#d7c08c}
+.change-occupancy-facts{display:flex;flex-direction:column;gap:2px;color:#9db6ba}
+.change-occupancy-facts b{color:#cfe3e6}
+.change-outside-section{border-top:1px dashed #273c45;margin-top:7px;padding-top:5px;opacity:.92}
+.change-outside-section .change-region-row{background:#0a141b}
+.change-advanced,.change-admin{border:1px solid #1d3039;border-radius:7px;background:#0a161f;padding:5px 8px;margin:6px 0}
+.change-advanced summary,.change-admin summary{cursor:pointer;font-size:9px;color:#a9c7cb;line-height:1.5}
+.change-admin-section{display:flex;flex-direction:column;gap:5px;border-top:1px solid #1a2d36;padding-top:6px;margin-top:6px}
+.change-admin textarea{width:100%;box-sizing:border-box;border:1px solid #243a43;border-radius:6px;background:#08131c;color:#cfe0e2;font-family:var(--mono);font-size:8px;padding:5px 6px;resize:vertical}
+.change-admin details summary{font-size:8px;color:#93b2b5}
+.change-baseline-list{display:flex;flex-direction:column;gap:4px}
+.change-baseline-row{display:flex;flex-direction:column;gap:2px;border:1px solid #1c3039;border-radius:6px;background:#09151d;padding:5px 7px;font-size:8px;line-height:1.45;color:#9eb7ba}
+.change-baseline-row.active{border-color:#2f665a;background:#0c211f}
+.change-baseline-row b{color:#d8ebe6}
+.change-baseline-row .tool-button{align-self:flex-start;height:24px;font-size:8px;padding:0 7px;margin-top:2px}
+.change-baseline-row .change-tag{align-self:flex-start}
+.change-threshold-row{display:block;font-size:8px;color:#94afb2;line-height:1.45}
+.change-threshold-row b{color:#d5e7e8}
+.change-demo-entry-note{display:block;margin-top:6px;font-size:8px;line-height:1.45;color:#7f989c}
+.change-region-row.occupancy-candidate{border-color:#6d4a2c}
+.change-region-row.outside-zone{opacity:.78}
+.change-scene-host[data-change-zone="1"] .change-change-markers{pointer-events:none}
+.change-scene-host[data-change-zone="1"] .change-change-markers .change-change-marker{pointer-events:auto}
