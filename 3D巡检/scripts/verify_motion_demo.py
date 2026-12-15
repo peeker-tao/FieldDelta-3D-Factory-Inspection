@@ -66,10 +66,35 @@ STAGE_JS = r"""
       paused: video.paused,
     } : null,
     liveChips: [...document.querySelectorAll('.motion-live-chip')].map((n) => n.textContent.trim()),
-    cloudKf: document.querySelector('.motion-cloud-chip')?.dataset?.cloudKf ?? null,
-    cloudMode: document.querySelector('.motion-cloud-chip')?.dataset?.cloudMode ?? null,
-    cloudChip: q('.motion-cloud-chip'),
-    cloudButtons: [...document.querySelectorAll('.motion-cloud-row .layer-button')].map((b) => b.textContent.trim()),
+    changeChip: (() => {
+      const c = document.querySelector('.motion-change-chip');
+      if (!c) return null;
+      return {
+        text: c.textContent.trim(),
+        mode: c.dataset.dynMode ?? null,
+        index: c.dataset.dynIndex ?? null,
+        points: c.dataset.dynPoints ?? null,
+        t: c.dataset.dynT ?? null,
+        angle: c.dataset.dynAngle ?? null,
+      };
+    })(),
+    changeLabel: (() => {
+      const l = document.querySelector('.motion-change-label');
+      if (!l) return null;
+      return {
+        text: (l.textContent || '').trim(),
+        mode: l.dataset.mode ?? null,
+        index: l.dataset.index ?? null,
+        points: l.dataset.points ?? null,
+        angle: l.dataset.angle ?? null,
+        opacity: l.style.opacity,
+      };
+    })(),
+    layerButtons: [...document.querySelectorAll('.motion-toggle-row .layer-button[data-layer]')].map((b) => ({
+      layer: b.dataset.layer,
+      text: b.textContent.trim(),
+      active: b.classList.contains('active'),
+    })),
     liveState: q('.motion-live .motion-state-chip'),
     overallStatus: q('.motion-right .motion-panel .motion-state-chip'),
     overallText: q('.motion-overall'),
@@ -114,22 +139,19 @@ def fetch_status(url_path: str) -> tuple[int, str, int]:
 
 
 def click_case(cdp, title_part: str) -> None:
-    ok = cdp.evaluate(
-        f"""(() => {{
+    ok = cdp.evaluate(f"""(() => {{
           const nodes = [...document.querySelectorAll('.motion-case')];
           const t = nodes.find((n) => (n.textContent || '').includes({json.dumps(title_part)}));
           if (!t) return false;
           t.click();
           return true;
-        }})()"""
-    )
+        }})()""")
     if not ok:
         raise RuntimeError(f"找不到用例按钮：{title_part}")
 
 
 def set_range_or_number(cdp, selector: str, value: str) -> None:
-    ok = cdp.evaluate(
-        f"""(() => {{
+    ok = cdp.evaluate(f"""(() => {{
           const input = document.querySelector({json.dumps(selector)});
           if (!input) return false;
           const proto = input.type === 'checkbox' ? HTMLInputElement.prototype : HTMLInputElement.prototype;
@@ -142,23 +164,18 @@ def set_range_or_number(cdp, selector: str, value: str) -> None:
           input.dispatchEvent(new Event('input', {{ bubbles: true }}));
           input.dispatchEvent(new Event('change', {{ bubbles: true }}));
           return true;
-        }})()"""
-    )
+        }})()""")
     if not ok:
         raise RuntimeError(f"找不到输入控件：{selector}")
 
 
 def click_first(cdp, selector: str) -> bool:
-    return bool(
-        cdp.evaluate(
-            f"""(() => {{
+    return bool(cdp.evaluate(f"""(() => {{
               const el = document.querySelector({json.dumps(selector)});
               if (!el) return false;
               el.click();
               return true;
-            }})()"""
-        )
-    )
+            }})()"""))
 
 
 def wait_stage_ready(cdp, case_id: str, timeout: float = 45.0) -> dict:
@@ -170,6 +187,10 @@ def wait_stage_ready(cdp, case_id: str, timeout: float = 45.0) -> dict:
         if state.get("loading") or not state.get("canvas"):
             return None
         if state.get("cloudError"):
+            return None
+        chip = state.get("changeChip") or {}
+        want_mode = "gear" if case_id.startswith("gear") else "object"
+        if chip.get("mode") != want_mode:
             return None
         if case_id not in str(video.get("src") or ""):
             return None
@@ -208,7 +229,9 @@ def wait_cloud_ready(cdp, timeout: float = 40.0) -> None:
     )
 
 
-def wait_eval_change(cdp, predicate_js: str, timeout: float = 15.0, desc: str = "") -> dict:
+def wait_eval_change(
+    cdp, predicate_js: str, timeout: float = 15.0, desc: str = ""
+) -> dict:
     deadline = time.time() + timeout
     last = None
     while time.time() < deadline:
@@ -266,60 +289,159 @@ def main() -> int:
                 and (c.get("source") or {}).get("synthetic") is False
                 for c in listing.get("cases", [])
             ),
-            "all_have_license": all(bool((c.get("source") or {}).get("license")) for c in listing.get("cases", [])),
+            "all_have_license": all(
+                bool((c.get("source") or {}).get("license"))
+                for c in listing.get("cases", [])
+            ),
             "all_have_3d": all(bool(c.get("has_3d")) for c in listing.get("cases", [])),
         }
-        assert report["checks"]["registry"]["count"] == 4, "应有 4 个真实运动用例"
-        assert report["checks"]["registry"]["all_real_footage"], "所有用例必须标记真实素材"
+        assert report["checks"]["registry"]["count"] == 5, "应有 5 个真实运动用例"
+        assert (
+            "object-factoryline-21797" in (report["checks"]["registry"]["ids"] or [])
+        ), "应包含传送线物料通道用例 object-factoryline-21797"
+        assert report["checks"]["registry"][
+            "all_real_footage"
+        ], "所有用例必须标记真实素材"
         assert report["checks"]["registry"]["all_have_3d"], "所有用例应有 3D 重建"
 
         assets = {}
         for case in listing.get("cases", []):
             cid = case["id"]
             detail = api_get(f"/api/motion/cases/{cid}")
-            cloud_keyframes = (detail.get("reconstruction") or {}).get("cloud_keyframes") or []
-            per_kf_status = [fetch_status(str(kf.get("url")))[0] for kf in cloud_keyframes]
+            cloud_keyframes = (detail.get("reconstruction") or {}).get(
+                "cloud_keyframes"
+            ) or []
+            per_kf_status = [
+                fetch_status(str(kf.get("url")))[0] for kf in cloud_keyframes
+            ]
+            scene_cloud = (detail.get("reconstruction") or {}).get("scene_cloud") or {}
+            gear_cloud = (detail.get("reconstruction") or {}).get("gear_cloud") or {}
+            dynamic_info = (detail.get("reconstruction") or {}).get("dynamic") or {}
+            scene_status = None
+            if scene_cloud.get("available") and scene_cloud.get("url"):
+                scene_status = fetch_status(str(scene_cloud["url"]))
+            gear_status = None
+            if gear_cloud.get("url"):
+                gear_status = fetch_status(str(gear_cloud["url"]))
+            dynamic_status = None
+            if dynamic_info.get("available") and dynamic_info.get("buffer_url"):
+                dynamic_status = fetch_status(str(dynamic_info["buffer_url"]))
+            else:
+                gear_dyn_url = dynamic_info.get("cloud_url") or (
+                    (detail.get("reconstruction") or {}).get("dynamic") or {}
+                ).get("url")
+                if gear_dyn_url:
+                    dynamic_status = fetch_status(str(gear_dyn_url))
             assets[cid] = {
                 "detail_status": 200 if detail.get("id") == cid else 0,
                 "video": fetch_status(case["video_url"]),
                 "cloud": fetch_status(case["cloud_url"]),
                 "cloud_keyframes": len(cloud_keyframes),
                 "cloud_keyframe_status": per_kf_status,
-                "input_signature": (detail.get("reconstruction") or {}).get("input_signature"),
+                "scene_cloud": {
+                    "available": bool(scene_cloud.get("available")),
+                    "status": scene_status[0] if scene_status else None,
+                    "points": scene_cloud.get("points"),
+                    "keyframes": scene_cloud.get("keyframes"),
+                },
+                "gear_cloud": {
+                    "available": bool(gear_cloud.get("available")),
+                    "status": gear_status[0] if gear_status else None,
+                    "points": gear_cloud.get("points"),
+                },
+                "dynamic": {
+                    "mode": dynamic_info.get("mode"),
+                    "available": bool(dynamic_info.get("available")),
+                    "status": dynamic_status[0] if dynamic_status else None,
+                    "points": dynamic_info.get("total_points"),
+                    "samples": len(dynamic_info.get("samples") or []),
+                },
+                "input_signature": (detail.get("reconstruction") or {}).get(
+                    "input_signature"
+                ),
                 "case_json": fetch_status(case["case_url"]),
-                "evidence": fetch_status("/" + case["evidence"][0]) if case.get("evidence") else None,
-                "evaluation_status": (detail.get("evaluation") or {}).get("summary", {}).get("overall_status"),
+                "evidence": (
+                    fetch_status("/" + case["evidence"][0])
+                    if case.get("evidence")
+                    else None
+                ),
+                "evaluation_status": (detail.get("evaluation") or {})
+                .get("summary", {})
+                .get("overall_status"),
                 "declarations": len(detail.get("declarations") or []),
-                "cloud_points": (detail.get("reconstruction") or {}).get("cloud_points"),
+                "cloud_points": (detail.get("reconstruction") or {}).get(
+                    "cloud_points"
+                ),
                 "engine": (detail.get("reconstruction") or {}).get("engine"),
                 "video_seconds": (detail.get("video") or {}).get("duration_s"),
-                "scale_status": (detail.get("reconstruction") or {}).get("scale_status"),
+                "scale_status": (detail.get("reconstruction") or {}).get(
+                    "scale_status"
+                ),
             }
             for key in ("video", "cloud", "case_json"):
                 status = assets[cid][key][0]
                 if status != 200:
-                    raise RuntimeError(f"资产不可访问：{cid} {key} -> {assets[cid][key]}")
+                    raise RuntimeError(
+                        f"资产不可访问：{cid} {key} -> {assets[cid][key]}"
+                    )
             if not cloud_keyframes or any(s != 200 for s in per_kf_status):
                 raise RuntimeError(f"每关键帧点云不可访问：{cid} -> {per_kf_status}")
+            if assets[cid]["scene_cloud"]["status"] not in (None, 200):
+                raise RuntimeError(
+                    f"场景点云不可访问：{cid} -> {assets[cid]['scene_cloud']}"
+                )
+            if assets[cid]["gear_cloud"]["status"] not in (None, 200):
+                raise RuntimeError(
+                    f"齿轮组件点云不可访问：{cid} -> {assets[cid]['gear_cloud']}"
+                )
+            if assets[cid]["dynamic"]["status"] not in (None, 200):
+                raise RuntimeError(
+                    f"变化点云不可访问：{cid} -> {assets[cid]['dynamic']}"
+                )
+            if case.get("kind") == "gear_rotation":
+                if not (
+                    assets[cid]["scene_cloud"]["available"]
+                    and assets[cid]["gear_cloud"]["available"]
+                    and assets[cid]["gear_cloud"]["points"]
+                ):
+                    raise RuntimeError(f"齿轮用例缺少场景/齿轮组件点云：{cid}")
+            else:
+                if not (
+                    assets[cid]["scene_cloud"]["available"]
+                    and assets[cid]["dynamic"]["available"]
+                    and assets[cid]["dynamic"]["samples"]
+                    and assets[cid]["dynamic"]["points"]
+                ):
+                    raise RuntimeError(f"目标移动用例缺少场景/变化点云：{cid}")
         report["checks"]["assets"] = assets
         eval_probe = api_get("/api/motion/cases/gear-clock-30674")
-        report["checks"]["gear_default_evaluation"] = eval_probe.get("evaluation", {}).get("summary")
+        report["checks"]["gear_default_evaluation"] = eval_probe.get(
+            "evaluation", {}
+        ).get("summary")
         missing_status = fetch_status("/api/motion/cases/not-exist")[0]
         report["checks"]["missing_case_status"] = missing_status
         assert missing_status == 404, "不存在的用例应返回 404"
 
         # ---------------- enter motion mode from top nav ----------------
         vc.click_text(cdp, ".nav-item", "真实运动 3D 标注")
-        cdp.wait_js("Boolean(document.querySelector('.motion-shell') && document.querySelectorAll('.motion-case').length >= 4)", 20, "运动演示工作区")
+        cdp.wait_js(
+            "Boolean(document.querySelector('.motion-shell') && document.querySelectorAll('.motion-case').length >= 5)",
+            20,
+            "运动演示工作区",
+        )
         wait_cloud_ready(cdp)
         first = wait_stage_ready(cdp, "gear-clock-30674")
         report["checks"]["entry"] = {
-            "nav_items": cdp.evaluate("[...document.querySelectorAll('.nav-item')].map((b) => b.textContent.trim())"),
+            "nav_items": cdp.evaluate(
+                "[...document.querySelectorAll('.nav-item')].map((b) => b.textContent.trim())"
+            ),
             "active_nav": first["activeNav"],
             "case_count": first["caseCount"],
             "canvas_webgl": (first["canvas"] or {}).get("webgl"),
         }
-        assert first["activeNav"] and "真实运动" in first["activeNav"], "顶部导航应高亮真实运动 3D 标注"
+        assert (
+            first["activeNav"] and "真实运动" in first["activeNav"]
+        ), "顶部导航应高亮真实运动 3D 标注"
         assert (first["canvas"] or {}).get("webgl"), "三维画布应具备 WebGL 上下文"
         report["screenshots"].append(cdp.screenshot("01_motion_gear_case.png"))
 
@@ -332,9 +454,9 @@ def main() -> int:
             "event_count": gear_state["eventCount"],
             "live_chips": gear_state["liveChips"],
             "metrics": gear_state["metrics"],
-            "cloud_kf": gear_state["cloudKf"],
-            "cloud_chip": gear_state["cloudChip"],
-            "cloud_buttons": gear_state["cloudButtons"],
+            "change_chip": gear_state["changeChip"],
+            "change_label": gear_state["changeLabel"],
+            "layer_buttons": gear_state["layerButtons"],
             "evidence_ok": any(e["ok"] for e in gear_state["evidence"]),
             "evidence_loaded": sum(1 for e in gear_state["evidence"] if e["ok"]),
             "evidence_count": len(gear_state["evidence"]),
@@ -346,12 +468,18 @@ def main() -> int:
         }
         assert gear_state["eventCount"] == 0, "默认参数下稳定转动齿轮不应有异常事件"
         assert "正常" in str(gear_state["overallStatus"]), "默认参数应判定正常"
-        assert "真实视频" in str(gear_state["sourceText"]) or "Mixkit" in str(gear_state["sourceText"]), "应显示真实素材来源"
-        assert "相对尺度" in str(gear_state["reconstructionText"]), "应标注 VGGT 相对尺度"
+        assert "真实视频" in str(gear_state["sourceText"]) or "Mixkit" in str(
+            gear_state["sourceText"]
+        ), "应显示真实素材来源"
+        assert "相对尺度" in str(
+            gear_state["reconstructionText"]
+        ), "应标注 VGGT 相对尺度"
         assert len(gear_state["declarations"]) >= 3, "应列出如实声明"
-        assert gear_state["evidence"] and any(e["ok"] for e in gear_state["evidence"]), "证据图应加载"
+        assert gear_state["evidence"] and any(
+            e["ok"] for e in gear_state["evidence"]
+        ), "证据图应加载"
 
-        # per-keyframe cloud: auto follows video keyframes, manual button selects KF
+        # dynamic component cloud: gear rotation follows measured angle; scene cloud stays static
         seek_js = """(t) => {
           const input = document.querySelector('.motion-timeline input[type=range]');
           if (!input) return false;
@@ -363,73 +491,78 @@ def main() -> int:
           if (video) video.currentTime = t;
           return true;
         }"""
-        gear_cloud_keyframes = ((detail := api_get("/api/motion/cases/gear-clock-30674")).get("reconstruction") or {}).get("cloud_keyframes") or []
-        assert len(gear_cloud_keyframes) >= 2, "齿轮用例应有多个关键帧点云"
-        assert gear_state["cloudKf"] == "0", f"默认应显示 KF1 点云，实际 {gear_state['cloudKf']}"
-        assert "点云 KF1" in str(gear_state["cloudChip"]), "应显示当前点云关键帧来源"
+        gear_chip = gear_state["changeChip"] or {}
+        assert gear_chip.get("mode") == "gear", f"齿轮用例应展示齿轮组件变化点云，实际 {gear_chip}"
+        assert int(gear_chip.get("points") or 0) > 1000, "齿轮组件点云应包含足够多点"
+        assert gear_state["changeLabel"] and gear_state["changeLabel"].get("mode") == "gear", "应显示齿轮组件变化标注"
+        assert "齿轮组件" in str(gear_state["changeLabel"].get("text")), "变化标注应说明齿轮组件点云"
+        layers_gear = {b["layer"]: b for b in gear_state["layerButtons"]}
+        assert layers_gear.get("scene", {}).get("active") and layers_gear.get("dynamic", {}).get("active"), "场景点云与变化点云图层应默认开启"
 
-        kf2_time = float(gear_cloud_keyframes[1]["t_s"])
-        cdp.evaluate(f"(() => {{ const f = {seek_js}; return f({kf2_time}); }})()")
-        cdp.wait_js(
-            "(() => { const chip = document.querySelector('.motion-cloud-chip'); return chip && chip.dataset.cloudKf === '1' && !document.querySelector('.motion-stage .layer-caption')?.textContent?.includes('加载中'); })()",
-            20,
-            "随视频关键帧切换到 KF2 点云",
-        )
-        auto_kf2 = cdp.evaluate(STAGE_JS)
-        report["checks"]["cloud_auto_follow"] = {
-            "video_time": kf2_time,
-            "cloud_kf": auto_kf2["cloudKf"],
-            "cloud_mode": auto_kf2["cloudMode"],
-            "cloud_chip": auto_kf2["cloudChip"],
-            "cloud_buttons": auto_kf2["cloudButtons"],
-        }
-        assert auto_kf2["cloudMode"] == "auto", "应处于随视频自动模式"
-        assert auto_kf2["cloudKf"] == "1", "视频时间到 KF2 时应加载 KF2 点云"
-        report["screenshots"].append(cdp.screenshot("02a_motion_cloud_kf2.png"))
-
-        # manual select KF3 regardless of time
-        clicked_kf3 = cdp.evaluate(
-            """(() => {
-              const b = [...document.querySelectorAll('.motion-cloud-row .layer-button')].find((n) => n.dataset.cloudKf === '2');
-              if (!b) return false;
-              b.click();
-              return true;
-            })()"""
-        )
-        assert clicked_kf3, "应能找到并点击 KF3 点云按钮"
-        cdp.wait_js(
-            "(() => { const chip = document.querySelector('.motion-cloud-chip'); return chip && chip.dataset.cloudKf === '2' && chip.dataset.cloudMode === 'manual' && !document.querySelector('.motion-stage .layer-caption')?.textContent?.includes('加载中'); })()",
-            20,
-            "手动选择 KF3 点云",
-        )
-        manual_kf3 = cdp.evaluate(STAGE_JS)
-        report["checks"]["cloud_manual_select"] = {
-            "cloud_kf": manual_kf3["cloudKf"],
-            "cloud_mode": manual_kf3["cloudMode"],
-            "cloud_chip": manual_kf3["cloudChip"],
-        }
-        assert manual_kf3["cloudKf"] == "2", "手动选择应加载 KF3 点云"
-        # back to auto + KF1
-        clicked_auto = cdp.evaluate(
-            """(() => {
-              const b = document.querySelector('.motion-cloud-row .layer-button[data-cloud-mode="auto"]');
-              if (!b) return false;
-              b.click();
-              return true;
-            })()"""
-        )
-        assert clicked_auto, "应能找到并点击随视频点云按钮"
         cdp.evaluate(f"(() => {{ const f = {seek_js}; return f(0.5); }})()")
         cdp.wait_js(
-            "(() => { const chip = document.querySelector('.motion-cloud-chip'); return chip && chip.dataset.cloudKf === '0' && chip.dataset.cloudMode === 'auto' && !document.querySelector('.motion-stage .layer-caption')?.textContent?.includes('加载中'); })()",
+            "(() => { const c = document.querySelector('.motion-change-chip'); return c && c.dataset.dynMode === 'gear' && c.dataset.dynAngle && !document.querySelector('.motion-stage .layer-caption')?.textContent?.includes('加载中'); })()",
             20,
-            "回到随视频模式与 KF1 点云",
+            "定位到齿轮起始时刻",
         )
+        gear_t0 = cdp.evaluate(STAGE_JS)
+        angle_t0 = float(gear_t0["changeChip"]["angle"])
+        report["checks"]["gear_dynamic_t0"] = {
+            "video_time": gear_t0["video"]["currentTime"],
+            "change_chip": gear_t0["changeChip"],
+            "change_label": gear_t0["changeLabel"],
+        }
+        report["screenshots"].append(cdp.screenshot("02a_motion_gear_dynamic_t0.png"))
+
+        cdp.evaluate(f"(() => {{ const f = {seek_js}; return f(18.6); }})()")
+        cdp.wait_js(
+            f"(() => {{ const c = document.querySelector('.motion-change-chip'); return c && c.dataset.dynMode === 'gear' && Math.abs(parseFloat(c.dataset.dynAngle) - ({angle_t0})) > 5 && !document.querySelector('.motion-stage .layer-caption')?.textContent?.includes('加载中'); }})()",
+            20,
+            "齿轮组件点云随转角变化",
+        )
+        gear_t1 = cdp.evaluate(STAGE_JS)
+        angle_t1 = float(gear_t1["changeChip"]["angle"])
+        label_angle_t1 = float((gear_t1["changeLabel"] or {}).get("angle") or 0)
+        report["checks"]["gear_dynamic_rotation"] = {
+            "video_time_t0": gear_t0["video"]["currentTime"],
+            "video_time_t1": gear_t1["video"]["currentTime"],
+            "angle_t0": angle_t0,
+            "angle_t1": angle_t1,
+            "label_angle_t1": label_angle_t1,
+            "label_text": (gear_t1["changeLabel"] or {}).get("text"),
+            "delta_deg": round(angle_t1 - angle_t0, 2),
+        }
+        assert abs(angle_t1 - angle_t0) > 5, f"齿轮组件变化点云应随实测转角变化：{angle_t0} -> {angle_t1}"
+        assert abs(label_angle_t1 - angle_t1) < 0.5, "变化标注角度应与时间轴一致"
+        assert "齿轮组件点云" in str((gear_t1["changeLabel"] or {}).get("text")), "变化标注应说明齿轮组件点云随转角转动"
+        report["screenshots"].append(cdp.screenshot("02b_motion_gear_dynamic_t1.png"))
+
+        # toggle dynamic layer off/on around a middle time so the difference is visible
+        clicked_dyn = click_first(cdp, '.motion-toggle-row .layer-button[data-layer="dynamic"]')
+        assert clicked_dyn, "应能找到变化点云图层按钮"
+        time.sleep(0.6)
+        dyn_off = cdp.evaluate(STAGE_JS)
+        layers_off = {b["layer"]: b for b in dyn_off["layerButtons"]}
+        assert not layers_off.get("dynamic", {}).get("active"), "点击后变化点云图层应关闭"
+        report["screenshots"].append(cdp.screenshot("02c_motion_gear_scene_only.png"))
+        assert click_first(cdp, '.motion-toggle-row .layer-button[data-layer="dynamic"]'), "应能重新开启变化点云图层"
+        time.sleep(0.5)
+        dyn_on = cdp.evaluate(STAGE_JS)
+        layers_on = {b["layer"]: b for b in dyn_on["layerButtons"]}
+        report["checks"]["layer_toggle"] = {
+            "dynamic_off": layers_off.get("dynamic"),
+            "dynamic_on": layers_on.get("dynamic"),
+            "scene": layers_on.get("scene"),
+        }
+        assert layers_on.get("dynamic", {}).get("active"), "再次点击后变化点云图层应恢复"
 
         # set target_rpm far away -> deviation/stop events appear
         set_range_or_number(cdp, ".motion-form input[type=number]", "1.2")
         after_change = wait_eval_change(
-            cdp, "document.querySelectorAll('.motion-event').length > 0", 15, "齿轮参数调整后出现异常事件"
+            cdp,
+            "document.querySelectorAll('.motion-event').length > 0",
+            15,
+            "齿轮参数调整后出现异常事件",
         )
         report["checks"]["gear_after_target_change"] = {
             "params": after_change["params"],
@@ -439,8 +572,12 @@ def main() -> int:
             "spans": after_change["spans"],
         }
         assert after_change["eventCount"] > 0, "目标转速改为 1.2 后应检出偏差事件"
-        assert "异常" in str(after_change["overallStatus"]) or "检出" in str(after_change["overallStatus"]), "应显示检出异常"
-        report["screenshots"].append(cdp.screenshot("02_motion_gear_deviation_alarm.png"))
+        assert "异常" in str(after_change["overallStatus"]) or "检出" in str(
+            after_change["overallStatus"]
+        ), "应显示检出异常"
+        report["screenshots"].append(
+            cdp.screenshot("02_motion_gear_deviation_alarm.png")
+        )
 
         # click first event -> video seeks near peak
         before_events = after_change["events"]
@@ -457,12 +594,17 @@ def main() -> int:
             "live_chips": seek_state["liveChips"],
             "live_state": seek_state["liveState"],
         }
-        assert float(seek_state["video"]["currentTime"]) > 0.05, "点击事件应跳转视频时间"
+        assert (
+            float(seek_state["video"]["currentTime"]) > 0.05
+        ), "点击事件应跳转视频时间"
 
         # reset defaults -> back to normal
         vc.click_text(cdp, ".motion-form button", "恢复默认参数")
         after_reset = wait_eval_change(
-            cdp, "document.querySelectorAll('.motion-event').length === 0", 15, "恢复默认后无异常"
+            cdp,
+            "document.querySelectorAll('.motion-event').length === 0",
+            15,
+            "恢复默认后无异常",
         )
         report["checks"]["gear_after_reset"] = {
             "overall_status": after_reset["overallStatus"],
@@ -483,7 +625,9 @@ def main() -> int:
         time.sleep(0.4)
 
         # ---------------- object cases ----------------
-        object_ids = [c for c in listing.get("cases", []) if c.get("kind") == "object_movement"]
+        object_ids = [
+            c for c in listing.get("cases", []) if c.get("kind") == "object_movement"
+        ]
         object_checks = {}
         for index, entry in enumerate(object_ids):
             title_part = entry["title"].split(" · ")[0]
@@ -503,17 +647,48 @@ def main() -> int:
                 "events": state["events"][:3],
                 "live_chips": state["liveChips"],
                 "metrics": state["metrics"],
+                "change_chip": state["changeChip"],
+                "change_label": state["changeLabel"],
+                "layer_buttons": state["layerButtons"],
                 "evidence_ok": any(e["ok"] for e in state["evidence"]),
                 "evidence_loaded": sum(1 for e in state["evidence"] if e["ok"]),
                 "source_text": state["sourceText"],
                 "declarations": len(state["declarations"]),
                 "video": state["video"],
             }
+            if state["eventCount"] <= 0:
+                raise RuntimeError(f"{entry['id']} 应检出移动目标事件")
+            chip_obj = state["changeChip"] or {}
+            if chip_obj.get("mode") != "object":
+                raise RuntimeError(f"{entry['id']} 应展示移动组件变化点云：{chip_obj}")
             if index == 0:
                 # first object case: detailed interactions
                 assert state["eventCount"] > 0, f"{entry['id']} 应检出移动目标事件"
                 assert any(e["ok"] for e in state["evidence"]), "证据图应加载"
-                report["screenshots"].append(cdp.screenshot("03_motion_object_case.png"))
+                report["screenshots"].append(
+                    cdp.screenshot("03_motion_object_case.png")
+                )
+                # dynamic moving-component cloud changes with sample time
+                cdp.evaluate(f"(() => {{ const f = {seek_js}; return f(0.2); }})()")
+                time.sleep(0.6)
+                dyn_a = cdp.evaluate(STAGE_JS)
+                cdp.evaluate(f"(() => {{ const f = {seek_js}; return f(6.0); }})()")
+                time.sleep(0.6)
+                dyn_b = cdp.evaluate(STAGE_JS)
+                report["checks"]["object_dynamic_change"] = {
+                    "case": entry["id"],
+                    "a": {"time": dyn_a["video"]["currentTime"], "chip": dyn_a["changeChip"], "label": dyn_a["changeLabel"]},
+                    "b": {"time": dyn_b["video"]["currentTime"], "chip": dyn_b["changeChip"], "label": dyn_b["changeLabel"]},
+                }
+                assert dyn_b["changeChip"] and dyn_b["changeChip"].get("index") != dyn_a["changeChip"].get("index"), "移动组件变化点云应随视频时间切换采样"
+                assert int(dyn_b["changeChip"].get("points") or 0) > 0, "移动组件变化点云应包含非零点数"
+                assert (dyn_b["changeLabel"] or {}).get("mode") == "object", "应显示移动组件变化标注"
+                assert "变化点云" in str((dyn_b["changeLabel"] or {}).get("text")), "变化标注应说明当前移动组件点云"
+                report["screenshots"].append(
+                    cdp.screenshot("03a_motion_object_dynamic.png")
+                )
+                cdp.evaluate(f"(() => {{ const f = {seek_js}; return f(0.5); }})()")
+                time.sleep(0.4)
                 clicked = cdp.evaluate("""(() => {
                   const nodes = [...document.querySelectorAll('.motion-event')];
                   const target = nodes.find((n) => {
@@ -529,11 +704,17 @@ def main() -> int:
                 record["event_seek_clicked"] = clicked
                 record["event_seek_video_time"] = seek_state["video"]["currentTime"]
                 assert clicked, "应存在可点击的物体事件"
-                assert float(seek_state["video"]["currentTime"]) > 0.2, "点击物体事件应跳转视频"
+                assert (
+                    float(seek_state["video"]["currentTime"]) > 0.2
+                ), "点击物体事件应跳转视频"
                 # evidence modal open/close
                 click_first(cdp, ".motion-evidence-grid .motion-evidence-thumb")
-                cdp.wait_js("Boolean(document.querySelector('.motion-modal'))", 8, "证据图放大")
-                report["screenshots"].append(cdp.screenshot("04_motion_evidence_modal.png"))
+                cdp.wait_js(
+                    "Boolean(document.querySelector('.motion-modal'))", 8, "证据图放大"
+                )
+                report["screenshots"].append(
+                    cdp.screenshot("04_motion_evidence_modal.png")
+                )
                 click_first(cdp, ".motion-modal-close")
                 cdp.wait_js("!document.querySelector('.motion-modal')", 8, "关闭证据图")
                 # zone toggle changes event count
@@ -602,7 +783,17 @@ def main() -> int:
         (OUT_DIR / "acceptance_result.json").write_text(
             json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
         )
-        print(json.dumps({"status": report.get("status"), "error": report.get("error"), "screenshots": report.get("screenshots")}, ensure_ascii=False, indent=2))
+        print(
+            json.dumps(
+                {
+                    "status": report.get("status"),
+                    "error": report.get("error"),
+                    "screenshots": report.get("screenshots"),
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
     return 0
 
 

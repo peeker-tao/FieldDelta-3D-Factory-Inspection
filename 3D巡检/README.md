@@ -1,7 +1,7 @@
 # 基于 VGGT 的工业设备间三维巡检系统（FieldDelta · 固定工位检修区占用巡检）
 
 > **当前默认入口**是第六轮的 **固定工位检修区占用巡检试点**：工位一次性配置（检修区、固定配准参考区、站位、固定控制点、阈值版本、已确认空置基准版本）与日常巡检分离；巡检员只需选工位、选择/导入本次复扫并复核占用候选，系统自动采用当前有效空置基准与阈值，并提供视线/遮挡判断、未观测区域统计、需重扫/需补拍提示与完整证据追溯。
-> **第七轮新增顶部入口「真实运动 3D 标注」**：用真实公开拍摄视频（Mixkit 免费素材）经官方 VGGT-1B 重建后，做**齿轮转动（实测转速/方向/累计转角 + 3D 齿轮平面/圆环/旋转相位标注）**与**物体移动（相机运动补偿后的移动目标检测 + 3D 点簇/质心/轨迹 + 监测区 3D 包围盒与事件判定）**的 3D 标注演示，参数可实时重算；素材来源/许可/相对尺度/测量时间轴等声明写入界面与 `reports/motion_3d_demo.md`。
+> **第七轮新增顶部入口「真实运动 3D 标注」**：用真实公开拍摄视频（Mixkit 免费素材）经官方 VGGT-1B 重建后，做**齿轮转动（实测转速/方向/累计转角 + 3D 齿轮平面/圆环/旋转相位标注）**与**物体移动（相机运动补偿后的移动目标检测 + 3D 点簇/质心/轨迹 + 监测区 3D 包围盒与事件判定）**的 3D 标注演示，参数可实时重算；**变化点云随视频时间真的在变**：5 关键帧合并场景点云（剔除运动组件防重影）+ 齿轮组件点云绕拟合轴按实测转角旋转 / 移动目标逐采样 3D 点簇 + 包围盒 + 屏幕标注；素材来源/许可/相对尺度/测量时间轴等声明写入界面与 `reports/motion_3d_demo.md`。
 > 既有能力全部保留：**真实 IRIS-v2 全景裁切 → 官方 VGGT-1B 推理 → 真实点云/关键帧接入页面 → 关键帧照片创建巡检点 → 三维标记聚焦**、**双视角同部位米制三维定位验证**、**真实工厂双期点云变化巡检**（两期采集管理 → 预检/配准/共同范围/可见性 → 双向变化候选 → 复核/移位配对/历史记录）、**动态齿轮台架视频巡检**；这些入口统一收在顶部「独立演示（IRIS / VGGT / 双视角 / 齿轮）」。
 > 红外/双光巡检、仪表越界检测保留为下一阶段/模拟联调能力，均在界面中标明“模拟样例（非实测）”。
 
@@ -37,27 +37,32 @@ Set-Location 'D:\document\工创赛\3D巡检'; .\scripts\run_cached.ps1
 > **数据声明**：本轮演示使用 **真实公开拍摄视频素材**（Mixkit 免费素材，非程序化合成），来源页面、作者、许可、URL 与 SHA-256 写入 `data/motion/source/sources.json` 与各用例 `case.json`；三维几何由官方 VGGT-1B 在真实关键帧上推理得到（**相对尺度、未做外部标定**）；转速/转角/像素运动/事件时间为**视频时间轴上的真实测量**（非设备铭牌转速）；异常规则为演示性巡检判定逻辑，**未在真实工厂开展精度验收**。详见 `reports/motion_3d_demo.md`。
 
 ### 1. 真实素材与数据流水线
-- 新增 `scripts/fetch_motion_demo_data.py`：下载/缓存 4 个真实公开视频（Mixkit：Old Clock Gears Rotating #30674、Worker operating an industrial lathe #2244、Parcels on a Conveyor Belt #20770、Machine Placing Components on a Circuit Board #46965），记录 URL、提供方、作者、许可、原始页面、SHA-256 与字节数。
-- 新增 `scripts/motion_vggt_worker.py`：在 `.venv-vggt` 中用官方 VGGT-1B（`third_party/vggt-main` + `models/vggt-1b/model.pt`，CPU）推理每例 3 个真实关键帧，导出 `cloud.ply`（默认关键帧 0 反投影，152,292 点）、**每个关键帧各自的 `cloud_kf00/01/02.ply`** 与深度/置信度/内参/外参缓存。
-- **输入 → 输出联动**：`prepare_motion_demo_data.py` 为每例计算输入签名（视频 SHA-256 + 关键帧帧号/时间 + 关键帧图像 SHA-256 + worker 参数 + 管线版本）并写入 `vggt_frames.json`/`case.json`；修改输入（换视频/改关键帧）后自动重跑 VGGT 并重导点云，只有输入未变才复用缓存；前端三维场景默认“随视频”按时间轴落在哪个关键帧区间就加载对应关键帧点云（也可手动选 KF1/KF2/KF3，切关键帧不重置视角），当前点云来源与点数实时显示。
-- 新增 `scripts/prepare_motion_demo_data.py`：关键帧抽取 → VGGT → 真实运动测量 → 3D 标注几何 → 证据图 → `case.json` / `data/motion/registry.json`。
+- 新增 `scripts/fetch_motion_demo_data.py`：下载/缓存 5 个真实公开视频（Mixkit：Old Clock Gears Rotating #30674、Worker operating an industrial lathe #2244、Parcels on a Conveyor Belt #20770、Machine Placing Components on a Circuit Board #46965、Conveyor Inside a Factory #21797），记录 URL、提供方、作者、许可、原始页面、SHA-256 与字节数。
+- 新增 `scripts/motion_vggt_worker.py`：在 `.venv-vggt` 中用官方 VGGT-1B（`third_party/vggt-main` + `models/vggt-1b/model.pt`，CPU 约 44–64 s/例）推理每例 5 个真实关键帧，导出 `cloud.ply`（默认关键帧 0 反投影，152,292 点）、**每个关键帧各自的 `cloud_kf00..04.ply`** 与深度/置信度/内参/外参缓存（均在同一个 VGGT 世界坐标）。
+- **输入 → 输出联动**：`prepare_motion_demo_data.py` 为每例计算输入签名（视频 SHA-256 + 关键帧帧号/时间 + 关键帧图像 SHA-256 + worker 参数 + 管线版本）并写入 `vggt_frames.json`/`case.json`；修改输入（换视频/改关键帧）后自动重跑 VGGT 并重导点云，只有输入未变才复用缓存。
+- **场景点云与变化点云（v3）**：
+  - `cloud_scene.ply`：5 个关键帧点云在共同世界坐标下**剔除运动组件后体素去重合并**（齿轮剔除圆盘区，物体剔除各关键帧上移动目标 2D 框区），避免重影；体素数 7–19 万。
+  - 齿轮 `cloud_gear.ply`（45,000 点，中间关键帧深度反投影按拟合平面/圆环筛选）：前端转换到齿轮平面局部基，随时间轴按实测累计转角（− 参考时刻角）绕拟合轴旋转，并保留青色参考位置。
+  - 物体 `dynamic.bin`（逐采样 float32 xyz，≤1100 点/采样）：每个采样时刻运动掩膜像素×最近 VGGT 关键帧深度反投影的 3D 点簇，前端用共享 BufferAttribute + `setDrawRange` 显示当前（橙红）与上一时刻旧位置（青色），同步包围盒与屏幕标注。
+- 新增 `scripts/prepare_motion_demo_data.py`：关键帧抽取 → VGGT → 真实运动测量 → 3D 标注几何 → 场景点云/组件点云构造 → 证据图 → `case.json` / `data/motion/registry.json`（5 个用例）。
   - 齿轮：ROI 内 Farneback 光流 + 加权稳健（IRLS）拟合旋转场 `v = ω×(p−c)+t` 得到转速/累计转角/方向/质量；对 ROI 圆环采样 VGGT 深度反投影点做 PCA 平面拟合，得到 3D 圆心/法向/平面内 u-v 轴/圆环半径/平面 RMS。
   - 物体：光流 → 全帧网格点 RANSAC 拟合相机相似变换扣除手持整体运动 → 残差光流阈值 + 形态学 + 连通域（排除 >45% 整帧块）→ 最近质心跟踪 → 逐像素 VGGT 深度反投影得 3D 点簇/质心/包围盒；监测区 3D 包围盒由图像矩形内点云反投影得到；输出事件起止/峰值/3D 路径。
 
 ### 2. 实测结果（真实视频）
-- **齿轮 `gear-clock-30674`**：转速中位 **−0.452 rpm**（P10 −0.456 / P90 −0.447）、方向 **逆时针（画面）**、片段累计转角 **−56.1°**、光流质量中位 0.833；3D 平面拟合 RMS **0.006**、内点 566/616、圆环半径 0.1341（相对单位）；默认参数判定 `正常`（0 异常段）；目标转速改为 1.2 rpm 后生成 1 段「反转」异常（0.13→20.65 s）。
-- **物体 `object-lathe-2244`**（车床操作面板手部入区）：残差运动峰值 **29.44 px/0.12 s**，默认参数判出 14 段「手部/移动目标进入车床操作面板区」事件；取消仅区内判定 14→18 段，最小面积 5000 px² 时 14→6 段。
-- **物体 `object-conveyor-20770`**（包裹传送带）：相机整体位移峰值 2.23 px（已补偿），残差运动峰值 **23.28 px**，默认参数判出 4 段事件。
-- **物体 `object-placer-46965`**（贴片机作业头）：残差运动峰值 **31.32 px**，默认参数判出 14 段事件。
+- **齿轮 `gear-clock-30674`**：转速中位 **−0.452 rpm**（P10 −0.456 / P90 −0.447）、方向 **逆时针（画面）**、片段累计转角 **−56.1°**、光流质量中位 0.833；3D 平面拟合 RMS **0.0059**、内点 566/616、圆环半径 0.1260（相对单位）；场景点云 171,974 点、齿轮组件点云 45,000 点（t=0.5 s 时转角 −1.3° → t=18.6 s 时 −50.7°，组件点云随之旋转）；默认参数判定 `正常`（0 异常段）；目标转速改为 1.2 rpm 后生成 1 段「反转」异常（0.13→20.65 s）。
+- **物体 `object-lathe-2244`**（车床操作面板手部入区）：残差运动峰值 **29.44 px/0.12 s**，默认参数判出 14 段「手部/移动目标进入车床操作面板区」事件；取消仅区内判定 14→18 段，最小面积 5000 px² 时 14→6 段；场景点云 70,620 点、变化点云 47 采样/51,700 点。
+- **物体 `object-conveyor-20770`**（包裹传送带）：相机整体位移峰值 2.23 px（已补偿），残差运动峰值 **23.28 px**，默认参数判出 4 段事件；场景点云 109,245 点、变化点云 39 采样/41,895 点。
+- **物体 `object-placer-46965`**（贴片机作业头）：残差运动峰值 **31.32 px**，默认参数判出 14 段事件；场景点云 130,702 点、变化点云 88 采样/93,329 点。
+- **物体 `object-factoryline-21797`**（工厂控制柜与传送线物料通道）：29.13 s / 640×360 / 29.97 fps / 124 采样，固定机位（相机位移峰值 0.26 px），残差运动峰值 **29.70 px**，默认参数判出 **33 段**「物料/移动目标经过传送线监测区」事件；场景点云 187,341 点、变化点云 123 采样/132,907 点。
 
 ### 3. 后端与前端
 - 新增 `backend/app/motion_demo.py` + `backend/app/main.py` 接口：`GET /api/motion/cases`、`GET /api/motion/cases/{id}`、`POST /api/motion/cases/{id}/evaluate`、`GET /api/motion/cases/{id}/video`；静态白名单新增 `data/motion`（视频、点云、关键帧、证据图、case.json）。判定规则（齿轮：正常/偏低/偏高/停止/反转/无法测量 + 持续时长；物体：区内判定、最小面积、最短持续、间隙合并、事件标签）全部由后端实时重算。
-- 新增 `frontend/src/motion.tsx`「真实运动 3D 标注」工作区（顶部导航入口，亦可用 `?mode=motion` 进入）：Three.js 加载 VGGT 点云；齿轮绘制 3D 平面框/圆环/u-v 轴/法向/随视频时间插值旋转的相位标记与扫过角度弧线；物体绘制监测区 3D 包围盒、逐采样 3D 目标点簇/3D 质心、事件 3D 轨迹；真实视频播放/时间轴/关键帧标记；参数滑块实时重算，事件列表点击跳转峰值时间同步 3D；证据图可放大；左栏展示真实素材来源/许可、重建参数与全部声明。
+- 新增 `frontend/src/motion.tsx`「真实运动 3D 标注」工作区（顶部导航入口，亦可用 `?mode=motion` 进入）：Three.js 分三层渲染——场景点云（`cloud_scene.ply`）、变化点云（齿轮组件点云绕拟合轴随实测转角旋转 + 青色参考位置 / 移动目标逐采样 3D 点簇当前橙红 + 上一时刻青色 + 包围盒）、3D 标注（齿轮平面框/圆环/u-v 轴/法向/旋转相位标记与扫过角度弧线；物体监测区 3D 包围盒、3D 质心、事件 3D 轨迹）；顶部图层按钮（场景点云/变化点云/3D 标注/重置视角）；屏幕标注标签显示当前变化点数与转角/采样时刻；真实视频播放/时间轴/5 个关键帧标记；参数滑块实时重算，事件列表点击跳转峰值时间同步 3D；证据图可放大；左栏展示真实素材来源/许可、重建参数与全部声明。
 
 ### 4. 验收与测试
-- 后端测试：`backend/tests/test_motion.py` 12 项；全套 `python -m unittest discover -s backend\tests -t .` **95 项通过**。
-- 浏览器端到端验收：`scripts/verify_motion_demo.py`（`data/verification/motion/acceptance_result.json`，`status=passed`，控制台错误 0 / JS 异常 0 / 失败响应 0）：4 个真实用例 API、默认点云与每关键帧点云均可访问（404 正确）；导航进入 WebGL 3D 场景；齿轮默认正常（点云 KF1）→ 视频时间到 KF2 自动切换为 KF2 点云 → 手动选 KF3 → 回到随视频与 KF1 → 目标 1.2 rpm 检出「反转」→ 点击事件视频跳转 → 恢复默认正常 → 播放推进；车床/传送带/贴片机用例加载点云、3D 包围盒、事件与证据图，点击事件跳转（车床 1.877 s）、证据图放大关闭、参数实时重算（14→18→14、14→6）。
-- 截图：`data/verification/motion/01_motion_gear_case.png`、`02_motion_gear_deviation_alarm.png`、`03_motion_object_case.png`、`04_motion_evidence_modal.png`、`05_motion_object_last_case.png`。
+- 后端测试：`backend/tests/test_motion.py` 13 项（新增 `scene_cloud`/`gear_cloud`/`dynamic` 字段测试）；全套 `python -m unittest discover -s backend\tests -t .` **96 项通过**。
+- 浏览器端到端验收：`scripts/verify_motion_demo.py`（`data/verification/motion/acceptance_result.json`，`status=passed`，控制台错误 0 / JS 异常 0 / 失败响应 0）：5 个真实用例 API 与 `cloud_scene.ply`/`cloud_gear.ply`/`dynamic.bin`/每关键帧点云均可访问（404 正确）；导航进入 WebGL 3D 场景；**齿轮变化点云随转角旋转**（t=0.5 s −1.3° → t=18.6 s −50.7°，标注同步为 −50.5°）与图层开关正常；**车床变化点云随采样切换**（t=0.2 s #1 → t=6.0 s #29，1100 pts，标注同步）；齿轮默认正常 → 目标 1.2 rpm 检出「反转」→ 点击事件视频跳转 → 恢复默认正常 → 播放推进；车床/传送带/贴片机/工厂传送线用例加载场景点云、变化点云、3D 包围盒、事件与证据图，点击事件跳转（车床 1.877 s）、证据图放大关闭、参数实时重算（14→18→14、14→6）。
+- 截图：`data/verification/motion/01_motion_gear_case.png`、`02a_motion_gear_dynamic_t0.png`（t=0.5 s）、`02b_motion_gear_dynamic_t1.png`（t=18.6 s 已旋转）、`02c_motion_gear_scene_only.png`、`02_motion_gear_deviation_alarm.png`、`03_motion_object_case.png`、`03a_motion_object_dynamic.png`、`04_motion_evidence_modal.png`、`05_motion_object_last_case.png`。
 - 复现：`scripts/fetch_motion_demo_data.py` → `scripts/prepare_motion_demo_data.py` → 启动后端（前端 `npm.cmd run build` 后 `scripts/run_cached.ps1`）→ 顶部「真实运动 3D 标注」。
 - **待实测**：真实工厂素材与现场检出率/误报率、VGGT 绝对尺度标定、独立转速计参考与时间对齐、慢动作/高速视频的时间轴换算、相机运动补偿在强视差/前景大面积运动下的边界、GPU 推理。
 

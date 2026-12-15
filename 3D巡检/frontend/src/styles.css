@@ -497,6 +497,8 @@
 .motion-cloud-row{align-items:center;gap:5px;margin-top:6px;justify-content:flex-end;background:rgba(8,20,28,.72);border:1px solid #1b3340;border-radius:8px;padding:4px 6px}
 .motion-cloud-label{font-size:8px;color:#8fa9ae;font-family:var(--mono)}
 .motion-cloud-chip{border-color:#2f665a;color:#c9f5e6}
+.motion-change-chip{border-color:#8a4a3c;color:#ffd3c6;background:rgba(36,16,13,.86)}
+.motion-change-label{position:absolute;left:0;top:0;z-index:4;pointer-events:none;font-size:9px;line-height:1.4;font-family:var(--mono);color:#ffe4da;background:rgba(8,20,28,.88);border:1px solid #ff5a4d;border-radius:7px;padding:4px 8px;white-space:nowrap;opacity:0;transition:opacity .15s;box-shadow:0 2px 12px rgba(0,0,0,.45);will-change:transform}
 .motion-stage .layer-caption.error{color:#ffb4aa}
 .motion-live{left:14px;bottom:14px;display:flex;gap:6px;align-items:center;flex-wrap:wrap;max-width:calc(100% - 28px)}
 .motion-live-chip{font-size:9px;font-family:var(--mono);border:1px solid #23404c;border-radius:6px;background:rgba(8,20,28,.82);color:#cfe3e6;padding:3px 7px;backdrop-filter:blur(3px)}

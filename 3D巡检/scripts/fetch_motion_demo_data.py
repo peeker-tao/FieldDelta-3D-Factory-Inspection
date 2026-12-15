@@ -15,6 +15,8 @@ Sources (all real camera footage, not synthetic):
   https://mixkit.co/free-stock-video/parcels-on-a-conveyor-belt-20770/
 - Mixkit free stock video 46965 "Machine Placing Components on a Circuit Board"
   https://mixkit.co/free-stock-video/machine-placing-components-on-a-circuit-board-46965/
+- Mixkit free stock video 21797 "Conveyor Inside a Factory"
+  https://mixkit.co/free-stock-video/conveyor-inside-a-factory-21797/
 - Wikimedia Commons "Hanfreibe Hettlingen.webm" (real working wooden gear
   mill, author ChristophRoser, CC BY-SA 4.0)
   https://commons.wikimedia.org/wiki/File:Hanfreibe_Hettlingen.webm
@@ -89,6 +91,18 @@ SOURCES: dict[str, dict] = {
         "media_type": "video/mp4",
         "notes": "真实贴装设备工作画面，作业头在电路板上方间歇移动；用于‘物体移动 3D 标注’演示。",
     },
+    "mixkit_21797": {
+        "file": "mixkit_21797.mp4",
+        "title": "Conveyor Inside a Factory",
+        "provider": "Mixkit",
+        "author": "Mixkit contributor (see page)",
+        "license": "Mixkit Stock Video Free License",
+        "license_url": "https://mixkit.co/license/#videoFree",
+        "page_url": "https://mixkit.co/free-stock-video/conveyor-inside-a-factory-21797/",
+        "url": "https://assets.mixkit.co/videos/21797/21797-360.mp4",
+        "media_type": "video/mp4",
+        "notes": "真实工厂控制柜与传送线实拍（固定机位）：物料沿传送线移动、背景有人工作；用于‘场景点云 + 物料移动 3D 变化标注’演示。",
+    },
     "hanfreibe_hettlingen": {
         "file": "hanfreibe_hettlingen.webm",
         "title": "Hanfreibe Hettlingen (working wooden gear water mill)",
@@ -117,7 +131,18 @@ def download(url: str, dst: Path) -> None:
     if shutil.which("curl") or (Path("C:/Windows/System32/curl.exe").exists()):
         exe = shutil.which("curl") or "C:/Windows/System32/curl.exe"
         proc = subprocess.run(
-            [exe, "-sS", "-L", "--max-time", "300", "-A", USER_AGENT, "-o", str(tmp), url],
+            [
+                exe,
+                "-sS",
+                "-L",
+                "--max-time",
+                "300",
+                "-A",
+                USER_AGENT,
+                "-o",
+                str(tmp),
+                url,
+            ],
             capture_output=True,
             text=True,
         )
@@ -147,11 +172,17 @@ def main() -> int:
         if not dst.exists() or dst.stat().st_size < 10_000:
             if cached.exists() and cached.stat().st_size > 10_000:
                 shutil.copy2(cached, dst)
-                print(f"[cache] {key}: {dst.name} ({dst.stat().st_size} bytes)", flush=True)
+                print(
+                    f"[cache] {key}: {dst.name} ({dst.stat().st_size} bytes)",
+                    flush=True,
+                )
             else:
                 try:
                     download(spec["url"], dst)
-                    print(f"[download] {key}: {dst.name} ({dst.stat().st_size} bytes)", flush=True)
+                    print(
+                        f"[download] {key}: {dst.name} ({dst.stat().st_size} bytes)",
+                        flush=True,
+                    )
                 except Exception as exc:  # noqa: BLE001
                     print(f"[error] {key}: {exc}", flush=True)
                     continue
@@ -170,7 +201,9 @@ def main() -> int:
     existing = {}
     if manifest.exists():
         try:
-            existing = json.loads(manifest.read_text(encoding="utf-8")).get("sources", {})
+            existing = json.loads(manifest.read_text(encoding="utf-8")).get(
+                "sources", {}
+            )
         except ValueError:
             existing = {}
     existing.update(records)

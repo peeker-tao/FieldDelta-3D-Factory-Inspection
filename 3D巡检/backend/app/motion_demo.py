@@ -49,7 +49,9 @@ DEFAULT_OBJECT_PARAMS: dict[str, Any] = {
 
 
 class MotionDemoError(Exception):
-    def __init__(self, message: str, code: str = "motion_demo_error", status: int = 400) -> None:
+    def __init__(
+        self, message: str, code: str = "motion_demo_error", status: int = 400
+    ) -> None:
         super().__init__(message)
         self.message = message
         self.code = code
@@ -70,11 +72,16 @@ def registry_available() -> bool:
 
 def load_registry() -> dict[str, Any]:
     if not REGISTRY_PATH.is_file():
-        return {"cases": [], "note": "尚未生成真实运动演示资产（运行 scripts/prepare_motion_demo_data.py）"}
+        return {
+            "cases": [],
+            "note": "尚未生成真实运动演示资产（运行 scripts/prepare_motion_demo_data.py）",
+        }
     try:
         registry = _read_json(REGISTRY_PATH)
     except (OSError, ValueError) as exc:
-        raise MotionDemoError(f"运动演示注册表读取失败：{exc}", code="registry_unreadable", status=500) from exc
+        raise MotionDemoError(
+            f"运动演示注册表读取失败：{exc}", code="registry_unreadable", status=500
+        ) from exc
     if not isinstance(registry.get("cases"), list):
         registry["cases"] = []
     return registry
@@ -82,7 +89,10 @@ def load_registry() -> dict[str, Any]:
 
 def _safe_case_id(case_id: str) -> str:
     clean = str(case_id or "").strip()
-    if not clean or any(ch not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_" for ch in clean):
+    if not clean or any(
+        ch not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
+        for ch in clean
+    ):
         raise MotionDemoError("无效的用例 ID", code="invalid_case_id", status=400)
     return clean
 
@@ -102,7 +112,9 @@ def get_registry_entry(case_id: str) -> dict[str, Any]:
     for entry in list_cases():
         if entry.get("id") == case_id:
             return entry
-    raise MotionDemoError(f"未找到运动演示用例：{case_id}", code="case_not_found", status=404)
+    raise MotionDemoError(
+        f"未找到运动演示用例：{case_id}", code="case_not_found", status=404
+    )
 
 
 def load_case(case_id: str) -> dict[str, Any]:
@@ -112,7 +124,9 @@ def load_case(case_id: str) -> dict[str, Any]:
         raise MotionDemoError("无效的用例路径", code="invalid_case_id", status=400)
     path = case_dir / "case.json"
     if not path.is_file():
-        raise MotionDemoError(f"用例数据不存在：{case_id}", code="case_not_found", status=404)
+        raise MotionDemoError(
+            f"用例数据不存在：{case_id}", code="case_not_found", status=404
+        )
     payload = _read_json(path)
     if payload.get("kind") not in VALID_KINDS:
         raise MotionDemoError("用例类型无效", code="invalid_case_kind", status=500)
@@ -141,7 +155,9 @@ def _as_float(value: Any, default: float) -> float:
     return default
 
 
-def _merge_gear_params(case: dict[str, Any], params: dict[str, Any] | None) -> dict[str, Any]:
+def _merge_gear_params(
+    case: dict[str, Any], params: dict[str, Any] | None
+) -> dict[str, Any]:
     defaults = dict(DEFAULT_GEAR_PARAMS)
     defaults.update(case.get("defaults") or {})
     merged = dict(defaults)
@@ -167,16 +183,23 @@ def _merge_gear_params(case: dict[str, Any], params: dict[str, Any] | None) -> d
     if abs(target_f) < 1e-6:
         target_f = 0.45 if target_f >= 0 else -0.45
     merged["target_rpm"] = round(target_f, 4)
-    merged["deviation_ratio"] = max(0.01, min(5.0, _as_float(merged.get("deviation_ratio"), 0.25)))
+    merged["deviation_ratio"] = max(
+        0.01, min(5.0, _as_float(merged.get("deviation_ratio"), 0.25))
+    )
     merged["stop_rpm_eps"] = max(0.0, _as_float(merged.get("stop_rpm_eps"), 0.05))
-    merged["deviation_duration_s"] = max(0.1, _as_float(merged.get("deviation_duration_s"), 1.0))
+    merged["deviation_duration_s"] = max(
+        0.1, _as_float(merged.get("deviation_duration_s"), 1.0)
+    )
     merged["stop_duration_s"] = max(0.1, _as_float(merged.get("stop_duration_s"), 1.5))
     merged["baseline_rpm"] = round(baseline_rpm, 4)
     return merged
 
 
 def _baseline_rpm(samples: list[dict[str, Any]]) -> float:
-    vals = [float(s.get("rpm_smooth", s.get("rpm", 0.0)) or 0.0) for s in samples[: min(len(samples), 8)]]
+    vals = [
+        float(s.get("rpm_smooth", s.get("rpm", 0.0)) or 0.0)
+        for s in samples[: min(len(samples), 8)]
+    ]
     vals = [v for v in vals if math.isfinite(v)]
     if not vals:
         return 0.0
@@ -185,7 +208,9 @@ def _baseline_rpm(samples: list[dict[str, Any]]) -> float:
     return vals[n // 2] if n % 2 else 0.5 * (vals[n // 2 - 1] + vals[n // 2])
 
 
-def evaluate_gear(case: dict[str, Any], params: dict[str, Any] | None = None) -> dict[str, Any]:
+def evaluate_gear(
+    case: dict[str, Any], params: dict[str, Any] | None = None
+) -> dict[str, Any]:
     merged = _merge_gear_params(case, params)
     samples = (case.get("analysis") or {}).get("samples") or []
     target = float(merged["target_rpm"])
@@ -228,10 +253,16 @@ def evaluate_gear(case: dict[str, Any], params: dict[str, Any] | None = None) ->
         )
 
     events = _gear_events(states, dev_dur, stop_dur)
-    abnormal = [e for e in events if e["type"] in ("转速偏低", "转速偏高", "停止（可见静止）", "反转")]
+    abnormal = [
+        e
+        for e in events
+        if e["type"] in ("转速偏低", "转速偏高", "停止（可见静止）", "反转")
+    ]
     unmeasurable = [e for e in events if e["type"] == "无法测量"]
     if abnormal:
-        primary = max(abnormal, key=lambda e: (e["duration_s"], e["end_s"] - e["start_s"]))
+        primary = max(
+            abnormal, key=lambda e: (e["duration_s"], e["end_s"] - e["start_s"])
+        )
         overall = "检出运动异常"
         overall_detail = f"检出 {len(abnormal)} 段异常（主要：{primary['type']}）"
     elif unmeasurable:
@@ -265,7 +296,9 @@ def evaluate_gear(case: dict[str, Any], params: dict[str, Any] | None = None) ->
     }
 
 
-def _gear_events(states: list[dict[str, Any]], dev_dur: float, stop_dur: float) -> list[dict[str, Any]]:
+def _gear_events(
+    states: list[dict[str, Any]], dev_dur: float, stop_dur: float
+) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
     if not states:
         return events
@@ -275,8 +308,12 @@ def _gear_events(states: list[dict[str, Any]], dev_dur: float, stop_dur: float) 
         nonlocal current
         if current is None:
             return
-        needed = stop_dur if current["type"] == "停止（可见静止）" else (
-            dev_dur if current["type"] in ("转速偏低", "转速偏高", "反转") else 0.5
+        needed = (
+            stop_dur
+            if current["type"] == "停止（可见静止）"
+            else (
+                dev_dur if current["type"] in ("转速偏低", "转速偏高", "反转") else 0.5
+            )
         )
         if current["duration_s"] >= needed - 1e-9:
             events.append(
@@ -322,7 +359,9 @@ def _gear_events(states: list[dict[str, Any]], dev_dur: float, stop_dur: float) 
         current["rpm_values"].append(rpm)
         current["rpm_min"] = min(current["rpm_min"], rpm)
         current["rpm_max"] = max(current["rpm_max"], rpm)
-        current["rpm_median"] = float(sorted(current["rpm_values"])[len(current["rpm_values"]) // 2])
+        current["rpm_median"] = float(
+            sorted(current["rpm_values"])[len(current["rpm_values"]) // 2]
+        )
     close()
     return events
 
@@ -339,7 +378,9 @@ def _case_zone(case: dict[str, Any]) -> dict[str, Any]:
     return nested if isinstance(nested, dict) else {}
 
 
-def _merge_object_params(case: dict[str, Any], params: dict[str, Any] | None) -> dict[str, Any]:
+def _merge_object_params(
+    case: dict[str, Any], params: dict[str, Any] | None
+) -> dict[str, Any]:
     defaults = dict(DEFAULT_OBJECT_PARAMS)
     defaults.update(case.get("defaults") or {})
     merged = dict(defaults)
@@ -349,20 +390,30 @@ def _merge_object_params(case: dict[str, Any], params: dict[str, Any] | None) ->
         if "min_area_px" in params and params["min_area_px"] is not None:
             merged["min_area_px"] = max(0, int(_as_float(params["min_area_px"], 0.0)))
         if "min_duration_s" in params and params["min_duration_s"] is not None:
-            merged["min_duration_s"] = max(0.0, _as_float(params["min_duration_s"], 0.3))
+            merged["min_duration_s"] = max(
+                0.0, _as_float(params["min_duration_s"], 0.3)
+            )
         if "gap_tolerance_s" in params and params["gap_tolerance_s"] is not None:
-            merged["gap_tolerance_s"] = max(0.0, _as_float(params["gap_tolerance_s"], 0.6))
+            merged["gap_tolerance_s"] = max(
+                0.0, _as_float(params["gap_tolerance_s"], 0.6)
+            )
         if "event_label" in params and params["event_label"]:
             merged["event_label"] = str(params["event_label"])
     zone = _case_zone(case)
     merged["zone_name"] = zone.get("name") or "监测区"
     merged["zone_rect_px"] = zone.get("rect_px")
     if not merged.get("event_label"):
-        merged["event_label"] = case["defaults"].get("event_label") if isinstance(case.get("defaults"), dict) else None
+        merged["event_label"] = (
+            case["defaults"].get("event_label")
+            if isinstance(case.get("defaults"), dict)
+            else None
+        )
     return merged
 
 
-def evaluate_object(case: dict[str, Any], params: dict[str, Any] | None = None) -> dict[str, Any]:
+def evaluate_object(
+    case: dict[str, Any], params: dict[str, Any] | None = None
+) -> dict[str, Any]:
     merged = _merge_object_params(case, params)
     analysis = case.get("analysis") or {}
     samples = analysis.get("samples") or []
@@ -394,11 +445,17 @@ def evaluate_object(case: dict[str, Any], params: dict[str, Any] | None = None) 
             return
         segs = ev["segments"]
         disp = None
-        first_c = next((s.get("centroid_3d") for s in segs if s.get("centroid_3d")), None)
-        last_c = next((s.get("centroid_3d") for s in reversed(segs) if s.get("centroid_3d")), None)
+        first_c = next(
+            (s.get("centroid_3d") for s in segs if s.get("centroid_3d")), None
+        )
+        last_c = next(
+            (s.get("centroid_3d") for s in reversed(segs) if s.get("centroid_3d")), None
+        )
         if first_c and last_c:
             disp = round(
-                math.sqrt(sum((float(a) - float(b)) ** 2 for a, b in zip(first_c, last_c))),
+                math.sqrt(
+                    sum((float(a) - float(b)) ** 2 for a, b in zip(first_c, last_c))
+                ),
                 4,
             )
         events.append(
@@ -479,7 +536,9 @@ def evaluate_object(case: dict[str, Any], params: dict[str, Any] | None = None) 
     if abnormal:
         primary = max(events, key=lambda e: (e["duration_s"], e["max_area_px"]))
         overall = "检出移动目标"
-        overall_detail = f"检出 {len(events)} 段移动目标事件（最长 {primary['duration_s']:.1f} s）"
+        overall_detail = (
+            f"检出 {len(events)} 段移动目标事件（最长 {primary['duration_s']:.1f} s）"
+        )
     else:
         primary = None
         overall = "未发现移动目标"
@@ -520,13 +579,17 @@ def evaluate_object(case: dict[str, Any], params: dict[str, Any] | None = None) 
 # Public API helpers
 
 
-def evaluate(case: dict[str, Any], params: dict[str, Any] | None = None) -> dict[str, Any]:
+def evaluate(
+    case: dict[str, Any], params: dict[str, Any] | None = None
+) -> dict[str, Any]:
     if case.get("kind") == "gear_rotation":
         return evaluate_gear(case, params)
     return evaluate_object(case, params)
 
 
-def public_case_detail(case_id: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+def public_case_detail(
+    case_id: str, params: dict[str, Any] | None = None
+) -> dict[str, Any]:
     entry = get_registry_entry(case_id)
     case = load_case(case_id)
     evaluation = evaluate(case, params)
@@ -563,6 +626,9 @@ def public_case_detail(case_id: str, params: dict[str, Any] | None = None) -> di
             "cloud_frames": reconstruction.get("cloud_frames"),
             "scene_bounds": reconstruction.get("scene_bounds"),
             "gear": reconstruction.get("gear"),
+            "gear_cloud": reconstruction.get("gear_cloud"),
+            "scene_cloud": reconstruction.get("scene_cloud"),
+            "dynamic": reconstruction.get("dynamic"),
             "zone_3d": reconstruction.get("zone_3d"),
             "note": reconstruction.get("note"),
         },
@@ -572,11 +638,17 @@ def public_case_detail(case_id: str, params: dict[str, Any] | None = None) -> di
     }
 
 
-def evaluate_by_id(case_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+def evaluate_by_id(
+    case_id: str, payload: dict[str, Any] | None = None
+) -> dict[str, Any]:
     case = load_case(case_id)
     params = None
     if isinstance(payload, dict):
-        params = payload.get("params") if isinstance(payload.get("params"), dict) else payload
+        params = (
+            payload.get("params")
+            if isinstance(payload.get("params"), dict)
+            else payload
+        )
     result = evaluate(case, params)
     return {
         "case_id": case["id"],

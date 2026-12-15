@@ -15,7 +15,14 @@ from app import motion_demo as md
 
 def _gear_case() -> dict:
     samples = [
-        {"t": round(0.25 * i, 3), "rpm": -0.45, "rpm_smooth": -0.45, "angle_deg": -0.45 * 6 * i, "quality": 0.9, "motion_px": 3.0}
+        {
+            "t": round(0.25 * i, 3),
+            "rpm": -0.45,
+            "rpm_smooth": -0.45,
+            "angle_deg": -0.45 * 6 * i,
+            "quality": 0.9,
+            "motion_px": 3.0,
+        }
         for i in range(1, 13)
     ]
     # i=1..2 : slow rotation (转速偏低 for tight deviation)
@@ -44,18 +51,53 @@ def _gear_case() -> dict:
         },
         "analysis": {
             "samples": samples,
-            "summary": {"rpm_median": -0.45, "direction": "逆时针（画面）", "total_rotation_deg": -30.0},
+            "summary": {
+                "rpm_median": -0.45,
+                "direction": "逆时针（画面）",
+                "total_rotation_deg": -30.0,
+            },
         },
         "reconstruction": {
             "cloud_url": "/data/motion/cases/gear-test/cloud.ply",
             "cloud_keyframes": [
-                {"index": 0, "t_s": 0.0, "url": "/data/motion/cases/gear-test/cloud_kf00.ply", "points": 100},
-                {"index": 1, "t_s": 2.0, "url": "/data/motion/cases/gear-test/cloud_kf01.ply", "points": 110},
+                {
+                    "index": 0,
+                    "t_s": 0.0,
+                    "url": "/data/motion/cases/gear-test/cloud_kf00.ply",
+                    "points": 100,
+                },
+                {
+                    "index": 1,
+                    "t_s": 2.0,
+                    "url": "/data/motion/cases/gear-test/cloud_kf01.ply",
+                    "points": 110,
+                },
             ],
             "default_cloud_keyframe": 0,
             "input_signature": "abc123",
+            "gear_cloud": {
+                "available": True,
+                "url": "/data/motion/cases/gear-test/cloud_gear.ply",
+                "points": 45000,
+                "reference_t_s": 1.0,
+            },
+            "scene_cloud": {
+                "available": True,
+                "url": "/data/motion/cases/gear-test/cloud_scene.ply",
+                "points": 120000,
+                "keyframes": 2,
+            },
+            "dynamic": {
+                "mode": "gear_rotation",
+                "available": True,
+                "points": 45000,
+                "reference_t_s": 1.0,
+            },
         },
-        "video": {"path": "data/motion/cases/gear-test/video.mp4", "url": "/data/motion/cases/gear-test/video.mp4"},
+        "video": {
+            "path": "data/motion/cases/gear-test/video.mp4",
+            "url": "/data/motion/cases/gear-test/video.mp4",
+        },
         "declarations": ["真实公开视频素材"],
         "evidence": [],
     }
@@ -91,9 +133,34 @@ def _object_case() -> dict:
             "event_label": "移动目标进入监测区",
         },
         "zone": {"name": "监测区", "rect_px": [100, 60, 500, 300]},
-        "analysis": {"samples": samples, "summary": {"peak_motion_px": 6.0, "track_count": 2}},
-        "reconstruction": {"cloud_url": "/data/motion/cases/object-test/cloud.ply"},
-        "video": {"path": "data/motion/cases/object-test/video.mp4", "url": "/data/motion/cases/object-test/video.mp4"},
+        "analysis": {
+            "samples": samples,
+            "summary": {"peak_motion_px": 6.0, "track_count": 2},
+        },
+        "reconstruction": {
+            "cloud_url": "/data/motion/cases/object-test/cloud.ply",
+            "scene_cloud": {
+                "available": True,
+                "url": "/data/motion/cases/object-test/cloud_scene.ply",
+                "points": 80000,
+                "keyframes": 2,
+            },
+            "dynamic": {
+                "available": True,
+                "mode": "object_movement",
+                "buffer_url": "/data/motion/cases/object-test/dynamic.bin",
+                "total_points": 2400,
+                "max_points_per_sample": 1100,
+                "samples": [
+                    {"t": 0.2, "offset": 0, "count": 900},
+                    {"t": 0.4, "offset": 900, "count": 700},
+                ],
+            },
+        },
+        "video": {
+            "path": "data/motion/cases/object-test/video.mp4",
+            "url": "/data/motion/cases/object-test/video.mp4",
+        },
         "declarations": ["真实公开视频素材"],
         "evidence": [],
     }
@@ -114,7 +181,9 @@ class MotionDemoTestCase(unittest.TestCase):
         for case in (gear, obj):
             case_dir = md.CASES_DIR / case["id"]
             case_dir.mkdir(parents=True, exist_ok=True)
-            (case_dir / "case.json").write_text(json.dumps(case, ensure_ascii=False), encoding="utf-8")
+            (case_dir / "case.json").write_text(
+                json.dumps(case, ensure_ascii=False), encoding="utf-8"
+            )
         (md.CASES_DIR / "gear-test" / "video.mp4").write_bytes(b"fake-mp4")
         md.REGISTRY_PATH.write_text(
             json.dumps(
@@ -123,8 +192,16 @@ class MotionDemoTestCase(unittest.TestCase):
                     "note": "test",
                     "scale_status": "相对尺度（VGGT 未标定）",
                     "cases": [
-                        {"id": "gear-test", "kind": "gear_rotation", "title": "测试齿轮"},
-                        {"id": "object-test", "kind": "object_movement", "title": "测试物体"},
+                        {
+                            "id": "gear-test",
+                            "kind": "gear_rotation",
+                            "title": "测试齿轮",
+                        },
+                        {
+                            "id": "object-test",
+                            "kind": "object_movement",
+                            "title": "测试物体",
+                        },
                     ],
                 },
                 ensure_ascii=False,
@@ -140,7 +217,9 @@ class MotionDemoTestCase(unittest.TestCase):
         payload = md.case_public_list()
         self.assertTrue(payload["available"])
         self.assertEqual(payload["count"], 2)
-        self.assertEqual([c["id"] for c in payload["cases"]], ["gear-test", "object-test"])
+        self.assertEqual(
+            [c["id"] for c in payload["cases"]], ["gear-test", "object-test"]
+        )
 
     def test_unknown_case_raises_404(self) -> None:
         with self.assertRaises(md.MotionDemoError) as ctx:
@@ -169,10 +248,13 @@ class MotionDemoTestCase(unittest.TestCase):
 
     def test_gear_params_change_evaluation(self) -> None:
         strict = md.evaluate_by_id(
-            "gear-test", {"params": {"deviation_ratio": 0.01, "deviation_duration_s": 0.2}}
+            "gear-test",
+            {"params": {"deviation_ratio": 0.01, "deviation_duration_s": 0.2}},
         )
         self.assertIn("转速偏低", [e["type"] for e in strict["events"]])
-        loose = md.evaluate_by_id("gear-test", {"params": {"deviation_ratio": 5.0, "stop_rpm_eps": 0.0}})
+        loose = md.evaluate_by_id(
+            "gear-test", {"params": {"deviation_ratio": 5.0, "stop_rpm_eps": 0.0}}
+        )
         self.assertNotIn("转速偏低", [e["type"] for e in loose["events"]])
         self.assertNotIn("转速偏高", [e["type"] for e in loose["events"]])
 
@@ -199,9 +281,12 @@ class MotionDemoTestCase(unittest.TestCase):
 
     def test_object_params_can_disable_zone_and_raise_min_area(self) -> None:
         wide = md.evaluate_by_id(
-            "object-test", {"params": {"zone_enabled": False, "min_duration_s": 0, "min_area_px": 0}}
+            "object-test",
+            {"params": {"zone_enabled": False, "min_duration_s": 0, "min_area_px": 0}},
         )
-        self.assertEqual(wide["summary"]["event_count"], 2)  # T2 (620,60) now counts too
+        self.assertEqual(
+            wide["summary"]["event_count"], 2
+        )  # T2 (620,60) now counts too
         filtered = md.evaluate_by_id("object-test", {"params": {"min_area_px": 5000}})
         self.assertEqual(filtered["summary"]["event_count"], 0)
         self.assertEqual(filtered["summary"]["overall_status"], "未发现移动目标")
@@ -212,15 +297,44 @@ class MotionDemoTestCase(unittest.TestCase):
         self.assertTrue(detail["declarations"])
         self.assertIn("evaluation", detail)
         self.assertIn("相对尺度", detail["declarations_note"])
-        self.assertEqual(detail["case_json_url"], "/data/motion/cases/gear-test/case.json")
+        self.assertEqual(
+            detail["case_json_url"], "/data/motion/cases/gear-test/case.json"
+        )
 
     def test_public_detail_exposes_per_keyframe_clouds(self) -> None:
         detail = md.public_case_detail("gear-test")
         rec = detail["reconstruction"]
         self.assertEqual(len(rec["cloud_keyframes"]), 2)
-        self.assertEqual(rec["cloud_keyframes"][1]["url"], "/data/motion/cases/gear-test/cloud_kf01.ply")
+        self.assertEqual(
+            rec["cloud_keyframes"][1]["url"],
+            "/data/motion/cases/gear-test/cloud_kf01.ply",
+        )
         self.assertEqual(rec["default_cloud_keyframe"], 0)
         self.assertEqual(rec["input_signature"], "abc123")
+
+    def test_public_detail_exposes_scene_and_dynamic_clouds(self) -> None:
+        gear = md.public_case_detail("gear-test")["reconstruction"]
+        self.assertEqual(
+            gear["scene_cloud"]["url"],
+            "/data/motion/cases/gear-test/cloud_scene.ply",
+        )
+        self.assertEqual(
+            gear["gear_cloud"]["url"],
+            "/data/motion/cases/gear-test/cloud_gear.ply",
+        )
+        self.assertEqual(gear["dynamic"]["mode"], "gear_rotation")
+        self.assertTrue(gear["dynamic"]["available"])
+        obj = md.public_case_detail("object-test")["reconstruction"]
+        self.assertEqual(
+            obj["scene_cloud"]["url"],
+            "/data/motion/cases/object-test/cloud_scene.ply",
+        )
+        self.assertEqual(
+            obj["dynamic"]["buffer_url"],
+            "/data/motion/cases/object-test/dynamic.bin",
+        )
+        self.assertEqual(len(obj["dynamic"]["samples"]), 2)
+        self.assertEqual(obj["dynamic"]["total_points"], 2400)
 
     def test_case_video_path_resolves_inside_motion_dir(self) -> None:
         case = md.load_case("gear-test")

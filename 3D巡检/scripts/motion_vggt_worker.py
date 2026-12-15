@@ -24,8 +24,12 @@ IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="VGGT-1B 运动演示关键帧三维重建")
-    parser.add_argument("--images", type=Path, required=True, help="关键帧目录（按文件名排序）")
-    parser.add_argument("--out", type=Path, required=True, help="输出目录（data/motion/cases/<id>/）")
+    parser.add_argument(
+        "--images", type=Path, required=True, help="关键帧目录（按文件名排序）"
+    )
+    parser.add_argument(
+        "--out", type=Path, required=True, help="输出目录（data/motion/cases/<id>/）"
+    )
     parser.add_argument(
         "--vggt-source",
         type=Path,
@@ -56,7 +60,9 @@ def main() -> None:
     image_dir = args.images.resolve()
     out_dir = args.out.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
-    images = sorted(p for p in image_dir.iterdir() if p.suffix.lower() in IMAGE_SUFFIXES)
+    images = sorted(
+        p for p in image_dir.iterdir() if p.suffix.lower() in IMAGE_SUFFIXES
+    )
     if len(images) < 2:
         raise SystemExit(f"关键帧不足 2 张：{image_dir}")
     if args.vggt_source.is_dir():
@@ -80,17 +86,24 @@ def main() -> None:
             if requested == "cuda":
                 raise SystemExit(f"CUDA 不可用：{exc}") from exc
             device = "cpu"
-    print(f"VGGT 设备：{device}；PyTorch {torch.__version__}；关键帧 {len(images)} 张", flush=True)
+    print(
+        f"VGGT 设备：{device}；PyTorch {torch.__version__}；关键帧 {len(images)} 张",
+        flush=True,
+    )
     print("加载 VGGT-1B 权重（CPU 约 20 s / 3 帧推理约 1 分钟）…", flush=True)
 
     tensors = load_and_preprocess_images([str(p) for p in images], mode="pad")
     height, width = tensors.shape[-2:]
-    dtype = torch.bfloat16 if device == "cuda" and torch.cuda.get_device_capability()[0] >= 8 else (
-        torch.float16 if device == "cuda" else torch.float32
+    dtype = (
+        torch.bfloat16
+        if device == "cuda" and torch.cuda.get_device_capability()[0] >= 8
+        else (torch.float16 if device == "cuda" else torch.float32)
     )
 
     model = VGGT()
-    state_dict = torch.load(args.weights, map_location="cpu", weights_only=True, mmap=True)
+    state_dict = torch.load(
+        args.weights, map_location="cpu", weights_only=True, mmap=True
+    )
     model.load_state_dict(state_dict)
     del state_dict
     model = model.to(device).eval()
@@ -107,8 +120,12 @@ def main() -> None:
     with torch.inference_mode(), autocast:
         aggregated, ps_idx = model.aggregator(batched)
         pose_encoding = model.camera_head(aggregated)[-1]
-        extrinsics, intrinsics = pose_encoding_to_extri_intri(pose_encoding, (height, width))
-        depth, depth_conf = model.depth_head(aggregated, images=batched, patch_start_idx=ps_idx)
+        extrinsics, intrinsics = pose_encoding_to_extri_intri(
+            pose_encoding, (height, width)
+        )
+        depth, depth_conf = model.depth_head(
+            aggregated, images=batched, patch_start_idx=ps_idx
+        )
     elapsed = (datetime.now(timezone.utc) - started).total_seconds()
     print(f"VGGT 推理完成：{elapsed:.1f} s", flush=True)
 
@@ -124,7 +141,9 @@ def main() -> None:
     points = unproject_depth_map_to_point_map(depths, extr_np, intr_np)
 
     colors = [
-        np.clip(tensors[i].permute(1, 2, 0).cpu().numpy() * 255.0, 0, 255).astype(np.uint8)
+        np.clip(tensors[i].permute(1, 2, 0).cpu().numpy() * 255.0, 0, 255).astype(
+            np.uint8
+        )
         for i in range(len(images))
     ]
     transforms = []
@@ -171,11 +190,19 @@ def main() -> None:
 
     def write_ply(path: Path, pts: np.ndarray, cols: np.ndarray) -> None:
         with path.open("w", encoding="ascii") as f:
-            f.write("ply\nformat ascii 1.0\ncomment source=facebookresearch/vggt official model output\n")
-            f.write(f"element vertex {len(pts)}\nproperty float x\nproperty float y\nproperty float z\n")
-            f.write("property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n")
+            f.write(
+                "ply\nformat ascii 1.0\ncomment source=facebookresearch/vggt official model output\n"
+            )
+            f.write(
+                f"element vertex {len(pts)}\nproperty float x\nproperty float y\nproperty float z\n"
+            )
+            f.write(
+                "property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n"
+            )
             for p, c in zip(pts, cols):
-                f.write(f"{p[0]:.6f} {p[1]:.6f} {p[2]:.6f} {int(c[0])} {int(c[1])} {int(c[2])}\n")
+                f.write(
+                    f"{p[0]:.6f} {p[1]:.6f} {p[2]:.6f} {int(c[0])} {int(c[1])} {int(c[2])}\n"
+                )
 
     def capped(pts: np.ndarray, cols: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         if len(pts) > args.max_points:
@@ -194,8 +221,12 @@ def main() -> None:
         pts, cols = capped(pts, cols)
         kf_path = out_dir / f"cloud_kf{idx:02d}.ply"
         write_ply(kf_path, pts, cols)
-        per_keyframe.append({"index": idx, "file": kf_path.name, "points": int(len(pts))})
-    print(f"每关键帧点云：{[(e['file'], e['points']) for e in per_keyframe]}", flush=True)
+        per_keyframe.append(
+            {"index": idx, "file": kf_path.name, "points": int(len(pts))}
+        )
+    print(
+        f"每关键帧点云：{[(e['file'], e['points']) for e in per_keyframe]}", flush=True
+    )
 
     # 默认 cloud.ply 使用 --cloud-frames 指定的关键帧（默认仅关键帧 0）
     selected_frames = {
@@ -251,8 +282,13 @@ def main() -> None:
             "p95": float(np.percentile(depths_2d, 95)),
         },
     }
-    (out_dir / "vggt_frames.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"导出：{ply_path}（{len(all_points)} 点）；缓存 vggt_cache.npz / vggt_frames.json", flush=True)
+    (out_dir / "vggt_frames.json").write_text(
+        json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    print(
+        f"导出：{ply_path}（{len(all_points)} 点）；缓存 vggt_cache.npz / vggt_frames.json",
+        flush=True,
+    )
 
 
 if __name__ == "__main__":

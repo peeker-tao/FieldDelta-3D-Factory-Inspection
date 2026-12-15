@@ -9,7 +9,7 @@
 | 文档 | 内容 |
 | --- | --- |
 | [3D巡检/README.md](3D巡检/README.md) | 总览、快速开始、第一~七轮逐轮交付记录 |
-| [3D巡检/reports/motion_3d_demo.md](3D巡检/reports/motion_3d_demo.md) | 第七轮真实数据 3D 运动异常标注演示：真实素材来源/许可、VGGT 重建与光流测量、齿轮转动/物体移动用例实测结果、界面与接口、验收与待实测 |
+| [3D巡检/reports/motion_3d_demo.md](3D巡检/reports/motion_3d_demo.md) | 第七轮真实数据 3D 运动异常标注演示：真实素材来源/许可、VGGT 重建与光流测量、齿轮转动/物体移动用例实测结果、场景点云/变化点云、界面与接口、验收与待实测 |
 | [3D巡检/reports/occupancy_pilot.md](3D巡检/reports/occupancy_pilot.md) | 第六轮占用巡检交付报告：需求对应、修改文件、工位配置、判定逻辑、各轮数据来源、软件联调验收结果、待实测清单 |
 | [3D巡检/reports/occupancy_operation_guide.md](3D巡检/reports/occupancy_operation_guide.md) | 操作手册：管理员配置与接口、真实工位 manifest 导入、空置基准/阈值标定、日常巡检、现场六类对照验收记录模板、常见报错处理 |
 | [3D巡检/reports/real_station_change_inspection.md](3D巡检/reports/real_station_change_inspection.md) | 第五轮工位接入准备与正式阈值 |
@@ -31,9 +31,9 @@ Set-Location '<仓库根>\3D巡检'; .\scripts\run_cached.ps1
 .\.venv\Scripts\python.exe scripts\fetch_motion_demo_data.py
 .\.venv\Scripts\python.exe scripts\prepare_motion_demo_data.py
 .\.venv\Scripts\python.exe scripts\verify_motion_demo.py
-# 后端测试（95 项）/ 浏览器端到端验收（合成对照，非现场）
+# 后端测试（96 项）/ 浏览器端到端验收（合成对照，非现场）
 .\.venv\Scripts\python.exe -m unittest discover -s backend\tests -t .
 .\.venv\Scripts\python.exe scripts\verify_occupancy_demo.py
 ```
 
-默认首屏为「检修区巡检」；顶部「真实运动 3D 标注」为第七轮真实数据运动异常标注演示（真实公开拍摄视频 → VGGT-1B 重建 → 齿轮转动/物体移动 3D 标注，VGGT 为相对尺度、角速度为视频时间轴实测）；既有 IRIS 单期场景、VGGT 重建对照、双视角与齿轮台架保留在顶部「独立演示（IRIS / VGGT / 双视角 / 齿轮）」入口。完整功能、配置字段、接口与逐轮验收记录见 [3D巡检/README.md](3D巡检/README.md)。
+默认首屏为「检修区巡检」；顶部「真实运动 3D 标注」为第七轮真实数据运动异常标注演示（真实公开拍摄视频 → VGGT-1B 重建 → 齿轮转动/物体移动 3D 标注；5 关键帧合并场景点云 + 齿轮组件点云随实测转角旋转 / 移动目标逐采样变化点云与屏幕标注；VGGT 为相对尺度、角速度为视频时间轴实测）；既有 IRIS 单期场景、VGGT 重建对照、双视角与齿轮台架保留在顶部「独立演示（IRIS / VGGT / 双视角 / 齿轮）」入口。完整功能、配置字段、接口与逐轮验收记录见 [3D巡检/README.md](3D巡检/README.md)。

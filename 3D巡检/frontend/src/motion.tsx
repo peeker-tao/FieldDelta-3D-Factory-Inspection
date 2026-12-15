@@ -104,6 +104,47 @@ type CloudKeyframe = {
   image_url?: string;
 };
 
+type DynamicSampleMeta = {
+  t: number;
+  offset: number;
+  count: number;
+  centroid?: Vec3;
+  bbox_min?: Vec3;
+  bbox_max?: Vec3;
+};
+
+type DynamicCloudInfo = {
+  mode?: 'gear_rotation' | 'object_movement';
+  available?: boolean;
+  buffer_url?: string;
+  total_points?: number;
+  max_points_per_sample?: number;
+  samples?: DynamicSampleMeta[];
+  points?: number;
+  reference_t_s?: number;
+  note?: string;
+};
+
+type SceneCloudInfo = {
+  available?: boolean;
+  url?: string;
+  points?: number;
+  keyframes?: number;
+  voxel_units?: number;
+  note?: string;
+};
+
+type GearCloudInfo = {
+  available?: boolean;
+  url?: string;
+  points?: number;
+  reference_keyframe_index?: number;
+  reference_t_s?: number;
+  bbox_min?: Vec3;
+  bbox_max?: Vec3;
+  note?: string;
+};
+
 type Gear3D = {
   available?: boolean;
   keyframe_t_s?: number;
@@ -161,6 +202,9 @@ type MotionCaseFile = {
     keyframes_meta?: KeyframeMeta[];
     scene_bounds?: { min: Vec3; max: Vec3; center: Vec3 };
     gear?: Gear3D | null;
+    gear_cloud?: GearCloudInfo | null;
+    scene_cloud?: SceneCloudInfo | null;
+    dynamic?: DynamicCloudInfo | null;
     zone_3d?: Zone3D | null;
   };
 };
@@ -238,6 +282,9 @@ type MotionCaseDetail = {
     cloud_frames?: number[];
     scene_bounds?: { min: Vec3; max: Vec3; center: Vec3 };
     gear?: Gear3D | null;
+    gear_cloud?: GearCloudInfo | null;
+    scene_cloud?: SceneCloudInfo | null;
+    dynamic?: DynamicCloudInfo | null;
     zone_3d?: Zone3D | null;
     note?: string;
   };
@@ -299,8 +346,8 @@ type MotionSceneProps = {
   detail: MotionCaseDetail | null;
   caseData: MotionCaseFile | null;
   evaluation: MotionEvaluation | null;
-  cloudUrl: string | null;
   showCloud: boolean;
+  showDynamic: boolean;
   showAnnotations: boolean;
   resetKey: number;
   onCloudStatus?: (status: { state: 'loading' | 'ready' | 'error'; message?: string }) => void;
@@ -309,7 +356,7 @@ type MotionSceneProps = {
 const ARC_SEGMENTS = 72;
 
 const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function MotionScene(
-  { detail, caseData, evaluation, cloudUrl, showCloud, showAnnotations, resetKey, onCloudStatus },
+  { detail, caseData, evaluation, showCloud, showDynamic, showAnnotations, resetKey, onCloudStatus },
   ref,
 ) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -319,6 +366,7 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
   const controlsRef = useRef<OrbitControls | null>(null);
   const rootRef = useRef<THREE.Group | null>(null);
   const cloudGroupRef = useRef<THREE.Group | null>(null);
+  const dynGroupRef = useRef<THREE.Group | null>(null);
   const annGroupRef = useRef<THREE.Group | null>(null);
   const pathGroupRef = useRef<THREE.Group | null>(null);
   const homeRef = useRef<{ pos: THREE.Vector3; target: THREE.Vector3 } | null>(null);
@@ -326,6 +374,7 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
   const dataRef = useRef<SceneData>({ kind: 'gear_rotation', samples: [], gear: null, zone3d: null, events: [] });
   const showAnnRef = useRef(showAnnotations);
   const showCloudRef = useRef(showCloud);
+  const showDynRef = useRef(showDynamic);
   const gearRef = useRef<{
     center: THREE.Vector3;
     u: THREE.Vector3;
@@ -336,12 +385,25 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
     arcBase: Float32Array | null;
     startAngle: number;
   } | null>(null);
+  const gearDynRef = useRef<{ rotator: THREE.Object3D | null; refAngleDeg: number; count: number } | null>(null);
+  const objDynRef = useRef<{
+    samples: DynamicSampleMeta[];
+    curGeom: THREE.BufferGeometry | null;
+    oldGeom: THREE.BufferGeometry | null;
+    lastIndex: number;
+  } | null>(null);
+  const changeBoxRef = useRef<THREE.LineSegments | null>(null);
+  const labelRef = useRef<HTMLDivElement | null>(null);
+  const labelPosRef = useRef<THREE.Vector3 | null>(null);
+  const dynTokenRef = useRef(0);
   const objectSamplesRef = useRef<Array<{ t: number; group: THREE.Group }>>([]);
   const currentSampleRef = useRef(-1);
   const loadTokenRef = useRef(0);
 
   const updateTimeVisuals = useCallback((t: number) => {
     const data = dataRef.current;
+    const label = labelRef.current;
+    const box = changeBoxRef.current;
     if (data.kind === 'gear_rotation') {
       const gear = gearRef.current;
       const samples = data.samples as GearSample[];
@@ -383,9 +445,62 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
         attr.needsUpdate = true;
         geom.setDrawRange(0, steps);
       }
+      // Gear component point cloud rotates around the fitted gear axis by the measured optical-flow angle.
+      const gearDyn = gearDynRef.current;
+      if (gearDyn?.rotator) {
+        gearDyn.rotator.rotation.z = THREE.MathUtils.degToRad(angle - gearDyn.refAngleDeg);
+      }
+      if (label) {
+        const text = `齿轮组件点云 ${(gearDyn?.count ?? 0).toLocaleString()} pts · 随实测转角 ${angle.toFixed(1)}°（VGGT 相对尺度）`;
+        if (label.textContent !== text) label.textContent = text;
+        label.dataset.mode = 'gear';
+        label.dataset.angle = angle.toFixed(2);
+      }
+      labelPosRef.current = gear.center.clone().addScaledVector(gear.v, -gear.radius * 1.35);
+      if (box) box.visible = false;
       return;
     }
     const samples = data.samples as ObjectSample[];
+    // Dynamic point cloud of the moving component at the current sample.
+    const objDyn = objDynRef.current;
+    if (objDyn && objDyn.samples.length && objDyn.curGeom && objDyn.oldGeom) {
+      const metaIndex = nearestByTime(objDyn.samples, t).index;
+      if (metaIndex >= 0 && metaIndex !== objDyn.lastIndex) {
+        objDyn.lastIndex = metaIndex;
+        const cur = objDyn.samples[metaIndex];
+        const prevMeta = objDyn.samples[Math.max(metaIndex - 1, 0)];
+        objDyn.curGeom.setDrawRange(cur.offset, cur.count);
+        objDyn.oldGeom.setDrawRange(prevMeta.offset, prevMeta.count);
+        if (box) {
+          if (cur.bbox_min && cur.bbox_max) {
+            box.visible = showDynRef.current;
+            box.position.set(
+              (cur.bbox_min[0] + cur.bbox_max[0]) / 2,
+              (cur.bbox_min[1] + cur.bbox_max[1]) / 2,
+              (cur.bbox_min[2] + cur.bbox_max[2]) / 2,
+            );
+            box.scale.set(
+              Math.max(cur.bbox_max[0] - cur.bbox_min[0], 0.01),
+              Math.max(cur.bbox_max[1] - cur.bbox_min[1], 0.01),
+              Math.max(cur.bbox_max[2] - cur.bbox_min[2], 0.01),
+            );
+          } else {
+            box.visible = false;
+          }
+        }
+      }
+      if (label) {
+        const cur = objDyn.samples[Math.max(objDyn.lastIndex, 0)];
+        if (cur) {
+          const text = `变化点云 ${cur.count} pts · 当前 t=${cur.t.toFixed(2)}s（橙红）/ 上一时刻旧位置（青色）`;
+          if (label.textContent !== text) label.textContent = text;
+          label.dataset.mode = 'object';
+          label.dataset.index = String(objDyn.lastIndex);
+          label.dataset.points = String(cur.count);
+        }
+        if (cur?.centroid) labelPosRef.current = new THREE.Vector3(cur.centroid[0], cur.centroid[1], cur.centroid[2]);
+      }
+    }
     const list = objectSamplesRef.current;
     if (!list.length || !samples.length) return;
     const { index } = nearestByTime(samples, t);
@@ -419,19 +534,29 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
     root.rotation.x = Math.PI;
     scene.add(root);
     const cloudGroup = new THREE.Group();
+    const dynGroup = new THREE.Group();
     const annGroup = new THREE.Group();
     const pathGroup = new THREE.Group();
     root.add(cloudGroup);
+    root.add(dynGroup);
     root.add(annGroup);
     root.add(pathGroup);
+    const changeBox = new THREE.LineSegments(
+      new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1)),
+      new THREE.LineBasicMaterial({ color: 0xff5a4d, transparent: true, opacity: 0.95 }),
+    );
+    changeBox.visible = false;
+    root.add(changeBox);
     scene.add(new THREE.AmbientLight('#ffffff', 1.5));
     sceneRef.current = scene;
     cameraRef.current = camera;
     controlsRef.current = controls;
     rootRef.current = root;
     cloudGroupRef.current = cloudGroup;
+    dynGroupRef.current = dynGroup;
     annGroupRef.current = annGroup;
     pathGroupRef.current = pathGroup;
+    changeBoxRef.current = changeBox;
     rendererRef.current = renderer;
 
     const resize = () => {
@@ -449,6 +574,21 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
       controls.update();
       updateTimeVisuals(timeRef.current);
       renderer.render(scene, camera);
+      // Project the current change-annotation label into screen space.
+      const label = labelRef.current;
+      if (label) {
+        const pos = labelPosRef.current;
+        if (pos && showDynRef.current) {
+          const v = pos.clone().applyMatrix4(root.matrixWorld).project(camera);
+          const w = host.clientWidth || 800;
+          const h = host.clientHeight || 480;
+          const visible = v.z > -1 && v.z < 1 && Math.abs(v.x) < 1.15 && Math.abs(v.y) < 1.15;
+          label.style.opacity = visible ? '1' : '0';
+          label.style.transform = `translate(${(v.x * 0.5 + 0.5) * w}px, ${(-v.y * 0.5 + 0.5) * h}px) translate(-50%, -130%)`;
+        } else {
+          label.style.opacity = '0';
+        }
+      }
       raf = requestAnimationFrame(loop);
     };
     raf = requestAnimationFrame(loop);
@@ -463,6 +603,8 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
       sceneRef.current = null;
       cameraRef.current = null;
       controlsRef.current = null;
+      dynGroupRef.current = null;
+      changeBoxRef.current = null;
     };
   }, [updateTimeVisuals]);
 
@@ -499,6 +641,14 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
     if (cloudGroupRef.current) cloudGroupRef.current.visible = showCloud;
   }, [showCloud]);
 
+  useEffect(() => {
+    showDynRef.current = showDynamic;
+    if (dynGroupRef.current) dynGroupRef.current.visible = showDynamic;
+    if (objDynRef.current) objDynRef.current.lastIndex = -1;
+    if (!showDynamic && changeBoxRef.current) changeBoxRef.current.visible = false;
+    updateTimeVisuals(timeRef.current);
+  }, [showDynamic, updateTimeVisuals]);
+
   // Reset camera when requested
   useEffect(() => {
     if (resetKey <= 0) return;
@@ -511,17 +661,23 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
     controls.update();
   }, [resetKey]);
 
-  // Load reconstructed point cloud (switches with the selected VGGT keyframe)
+  // Load merged multi-keyframe VGGT scene cloud
   const fittedRef = useRef(false);
+  const fittedCaseRef = useRef<string | null>(null);
+  const sceneCloudUrl = detail?.reconstruction?.scene_cloud?.url ?? detail?.reconstruction?.cloud_url ?? null;
   useEffect(() => {
     const cloudGroup = cloudGroupRef.current;
-    if (!cloudGroup || !cloudUrl) return;
+    if (!cloudGroup || !sceneCloudUrl) return;
+    if (fittedCaseRef.current !== (detail?.id ?? null)) {
+      fittedCaseRef.current = detail?.id ?? null;
+      fittedRef.current = false;
+    }
     const token = loadTokenRef.current + 1;
     loadTokenRef.current = token;
     onCloudStatus?.({ state: 'loading' });
     const loader = new PLYLoader();
     loader.load(
-      `${API}${cloudUrl}`,
+      `${API}${sceneCloudUrl}`,
       (geometry) => {
         if (loadTokenRef.current !== token) {
           geometry.dispose();
@@ -538,11 +694,11 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
           geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
         }
         const material = new THREE.PointsMaterial({
-          size: 0.0032,
+          size: 0.003,
           vertexColors: true,
           sizeAttenuation: true,
           transparent: true,
-          opacity: 0.95,
+          opacity: 0.92,
         });
         // Replace the previous cloud only when the new one is ready (no blank flicker).
         while (cloudGroup.children.length) {
@@ -582,11 +738,179 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
         if (loadTokenRef.current !== token) return;
         onCloudStatus?.({
           state: 'error',
-          message: error instanceof Error ? error.message : '点云加载失败（cloud.ply / cloud_kfNN.ply 不可用）',
+          message: error instanceof Error ? error.message : '场景点云加载失败（cloud_scene.ply 不可用）',
         });
       },
     );
-  }, [cloudUrl, onCloudStatus]);
+  }, [sceneCloudUrl, detail?.id, onCloudStatus]);
+
+  // Dynamic (changed) point clouds: gear component cloud (rotates with measured angle) /
+  // per-sample moving-component 3D cloud from dynamic.bin (changes with video time).
+  useEffect(() => {
+    const dynGroup = dynGroupRef.current;
+    if (!dynGroup) return;
+    while (dynGroup.children.length) {
+      const child = dynGroup.children.pop() as THREE.Object3D;
+      child.traverse((node) => {
+        const mesh = node as THREE.Mesh;
+        if (mesh.geometry) mesh.geometry.dispose();
+        const mat = (node as unknown as { material?: THREE.Material | THREE.Material[] }).material;
+        if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+        else mat?.dispose();
+      });
+    }
+    gearDynRef.current = null;
+    objDynRef.current = null;
+    if (changeBoxRef.current) changeBoxRef.current.visible = false;
+    if (labelRef.current) labelRef.current.textContent = '';
+    const token = dynTokenRef.current + 1;
+    dynTokenRef.current = token;
+
+    const kind = detail?.kind;
+    const compatible = Boolean(detail && caseData && caseData.id === detail.id && caseData.kind === detail.kind);
+    const gear3d = (caseData?.reconstruction?.gear ?? detail?.reconstruction?.gear ?? null) as Gear3D | null;
+    const gearCloud = detail?.reconstruction?.gear_cloud ?? null;
+    const gearCloudUrl = gearCloud?.url ?? null;
+    const gearCloudPoints = gearCloud?.points ?? 0;
+    const gearCloudRefT = gearCloud?.reference_t_s ?? null;
+
+    if (
+      kind === 'gear_rotation' &&
+      gearCloudUrl &&
+      gear3d?.available &&
+      gear3d.center &&
+      gear3d.u_axis &&
+      gear3d.v_axis &&
+      gear3d.normal
+    ) {
+      const loader = new PLYLoader();
+      loader.load(
+        `${API}${gearCloudUrl}`,
+        (geometry) => {
+          if (dynTokenRef.current !== token) {
+            geometry.dispose();
+            return;
+          }
+          const posAttr = geometry.getAttribute('position') as THREE.BufferAttribute;
+          const c = new THREE.Vector3(...(gear3d.center as Vec3));
+          const u = new THREE.Vector3(...(gear3d.u_axis as Vec3)).normalize();
+          const v = new THREE.Vector3(...(gear3d.v_axis as Vec3)).normalize();
+          const n = new THREE.Vector3(...(gear3d.normal as Vec3)).normalize();
+          const local = new Float32Array(posAttr.count * 3);
+          const p = new THREE.Vector3();
+          for (let i = 0; i < posAttr.count; i += 1) {
+            p.fromBufferAttribute(posAttr, i).sub(c);
+            local[i * 3] = p.dot(u);
+            local[i * 3 + 1] = p.dot(v);
+            local[i * 3 + 2] = p.dot(n);
+          }
+          geometry.dispose();
+          const localGeom = new THREE.BufferGeometry();
+          localGeom.setAttribute('position', new THREE.BufferAttribute(local, 3));
+          const group = new THREE.Group();
+          group.matrixAutoUpdate = false;
+          group.matrix.copy(new THREE.Matrix4().makeBasis(u, v, n).setPosition(c));
+          const ghostMat = new THREE.PointsMaterial({
+            color: 0x2dd4bf,
+            size: 0.0038,
+            sizeAttenuation: true,
+            transparent: true,
+            opacity: 0.45,
+          });
+          const ghost = new THREE.Points(localGeom, ghostMat);
+          ghost.frustumCulled = false;
+          group.add(ghost);
+          const rotator = new THREE.Object3D();
+          const curMat = new THREE.PointsMaterial({
+            color: 0xff5a4d,
+            size: 0.0052,
+            sizeAttenuation: true,
+            transparent: true,
+            opacity: 0.96,
+          });
+          const curPoints = new THREE.Points(localGeom, curMat);
+          curPoints.frustumCulled = false;
+          rotator.add(curPoints);
+          group.add(rotator);
+          dynGroup.add(group);
+          // Reference (reconstruction) orientation: rotation offset so that at the reference time the cloud is unrotated.
+          const gearSamples = compatible ? ((caseData?.analysis?.samples ?? []) as GearSample[]) : [];
+          const refT = gearCloudRefT ?? gear3d.keyframe_t_s ?? null;
+          let refAngleDeg = 0;
+          if (gearSamples.length) {
+            const queryT = Number(refT ?? gearSamples[0].t);
+            const { index, sample } = nearestByTime(gearSamples, queryT);
+            if (sample) {
+              refAngleDeg = sample.angle_deg;
+              const next = gearSamples[index + 1];
+              const prev = gearSamples[index - 1];
+              if (next && sample.t <= queryT && next.t > sample.t) {
+                const ratio = Math.min(1, Math.max(0, (queryT - sample.t) / Math.max(next.t - sample.t, 1e-4)));
+                refAngleDeg = sample.angle_deg + (next.angle_deg - sample.angle_deg) * ratio;
+              } else if (prev && sample.t >= queryT && sample.t > prev.t) {
+                const ratio = Math.min(1, Math.max(0, (queryT - prev.t) / Math.max(sample.t - prev.t, 1e-4)));
+                refAngleDeg = prev.angle_deg + (sample.angle_deg - prev.angle_deg) * ratio;
+              }
+            }
+          }
+          gearDynRef.current = { rotator, refAngleDeg, count: gearCloudPoints || posAttr.count };
+          updateTimeVisuals(timeRef.current);
+        },
+        undefined,
+        () => undefined,
+      );
+      return;
+    }
+
+    if (kind === 'object_movement') {
+      const dynInfo = detail?.reconstruction?.dynamic;
+      const bufferUrl = dynInfo?.buffer_url;
+      const metas = dynInfo?.samples ?? [];
+      if (!dynInfo?.available || !bufferUrl || !metas.length) return;
+      (async () => {
+        try {
+          const res = await fetch(`${API}${bufferUrl}`);
+          if (!res.ok) throw new Error(`dynamic buffer ${res.status}`);
+          const buffer = await res.arrayBuffer();
+          if (dynTokenRef.current !== token) return;
+          const arr = new Float32Array(buffer);
+          const attr = new THREE.BufferAttribute(arr, 3);
+          const curGeom = new THREE.BufferGeometry();
+          curGeom.setAttribute('position', attr);
+          curGeom.setDrawRange(0, 0);
+          const oldGeom = new THREE.BufferGeometry();
+          oldGeom.setAttribute('position', attr);
+          oldGeom.setDrawRange(0, 0);
+          const curMat = new THREE.PointsMaterial({
+            color: 0xff5a4d,
+            size: 0.006,
+            sizeAttenuation: true,
+            transparent: true,
+            opacity: 0.96,
+          });
+          const oldMat = new THREE.PointsMaterial({
+            color: 0x2dd4bf,
+            size: 0.0046,
+            sizeAttenuation: true,
+            transparent: true,
+            opacity: 0.5,
+          });
+          const curPoints = new THREE.Points(curGeom, curMat);
+          const oldPoints = new THREE.Points(oldGeom, oldMat);
+          curPoints.frustumCulled = false;
+          oldPoints.frustumCulled = false;
+          const holder = new THREE.Group();
+          holder.add(oldPoints);
+          holder.add(curPoints);
+          dynGroup.add(holder);
+          objDynRef.current = { samples: metas, curGeom, oldGeom, lastIndex: -1 };
+          updateTimeVisuals(timeRef.current);
+        } catch {
+          /* dynamic layer is optional; scene cloud stays visible */
+        }
+      })();
+    }
+  }, [detail, caseData, updateTimeVisuals]);
 
   // Store latest data + rebuild static annotations
   useEffect(() => {
@@ -787,7 +1111,11 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
     });
   }, [evaluation]);
 
-  return <div className="motion-canvas" ref={hostRef} />;
+  return (
+    <div className="motion-canvas" ref={hostRef}>
+      <div className="motion-change-label" ref={labelRef} aria-live="polite" />
+    </div>
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -810,7 +1138,7 @@ export function MotionWorkspace({ onToast }: { onToast: (message: string) => voi
   const [videoDuration, setVideoDuration] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [showCloud, setShowCloud] = useState(true);
-  const [cloudMode, setCloudMode] = useState<'auto' | number>('auto');
+  const [showDynamic, setShowDynamic] = useState(true);
   const [showAnnotations, setShowAnnotations] = useState(true);
   const [resetKey, setResetKey] = useState(0);
   const [cloudStatus, setCloudStatus] = useState<{ state: 'loading' | 'ready' | 'error'; message?: string }>({ state: 'loading' });
@@ -851,7 +1179,6 @@ export function MotionWorkspace({ onToast }: { onToast: (message: string) => voi
     setZoomedEvidence('');
     setDisplayTime(0);
     setPlaying(false);
-    setCloudMode('auto');
     setCloudStatus({ state: 'loading' });
     setDetail(null);
     setCaseData(null);
@@ -960,24 +1287,11 @@ export function MotionWorkspace({ onToast }: { onToast: (message: string) => voi
     return Number(detail?.video?.duration_s ?? 0) || 0;
   }, [videoDuration, detail]);
 
-  const cloudKeyframes = useMemo<CloudKeyframe[]>(() => detail?.reconstruction?.cloud_keyframes ?? [], [detail]);
-  const activeCloudKf = useMemo<CloudKeyframe | null>(() => {
-    if (!cloudKeyframes.length) return null;
-    if (cloudMode === 'auto') {
-      let best = cloudKeyframes[0];
-      let bestDist = Math.abs(best.t_s - displayTime);
-      for (const kf of cloudKeyframes) {
-        const d = Math.abs(kf.t_s - displayTime);
-        if (d < bestDist) {
-          best = kf;
-          bestDist = d;
-        }
-      }
-      return best;
-    }
-    return cloudKeyframes.find((kf) => kf.index === cloudMode) ?? cloudKeyframes[0];
-  }, [cloudKeyframes, cloudMode, displayTime]);
-  const activeCloudUrl = activeCloudKf?.url ?? detail?.reconstruction?.cloud_url ?? null;
+  const dynamicInfo = detail?.reconstruction?.dynamic ?? null;
+  const dynamicSamples = useMemo<DynamicSampleMeta[]>(() => dynamicInfo?.samples ?? [], [dynamicInfo]);
+  const currentDynamicPick = useMemo(() => nearestByTime(dynamicSamples, displayTime), [dynamicSamples, displayTime]);
+  const currentDynamicSample = currentDynamicPick.sample;
+  const currentDynamicIndex = currentDynamicPick.index;
 
   const togglePlay = useCallback(() => {
     const video = videoRef.current;
@@ -1150,8 +1464,12 @@ export function MotionWorkspace({ onToast }: { onToast: (message: string) => voi
                   <div><small>尺度状态</small><b>{detail.reconstruction?.scale_status ?? '相对尺度（未标定）'}</b></div>
                   <div><small>坐标系</small><b>{detail.reconstruction?.coordinate_system ?? 'VGGT 场景坐标（相对尺度）'}</b></div>
                   <div><small>点云来源帧</small><b>{detail.reconstruction?.cloud_frames?.join(', ') ?? '0'}</b></div>
-                  <div><small>每关键帧点云</small><b>{cloudKeyframes.length ? `${cloudKeyframes.length} 份（${cloudKeyframes.map((kf) => `KF${kf.index + 1}@${fmt(kf.t_s, 2)}s`).join(' / ')}）` : '—'}</b></div>
-                  <div><small>当前显示点云</small><b>{activeCloudKf ? `KF${activeCloudKf.index + 1} · ${(activeCloudKf.points ?? 0).toLocaleString()} pts${cloudMode === 'auto' ? '（随视频关键帧）' : '（手动）'}` : '—'}</b></div>
+                  <div><small>场景点云（多关键帧合并）</small><b>{detail.reconstruction?.scene_cloud?.available ? `${(detail.reconstruction.scene_cloud.points ?? 0).toLocaleString()} pts · ${detail.reconstruction.scene_cloud.keyframes ?? detail.reconstruction?.keyframes ?? '—'} 关键帧合并（已剔除运动组件）` : '—'}</b></div>
+                  {detail.kind === 'gear_rotation' ? (
+                    <div><small>变化点云（齿轮组件）</small><b>{detail.reconstruction?.gear_cloud?.available ? `${(detail.reconstruction.gear_cloud.points ?? 0).toLocaleString()} pts · 随实测转角绕拟合轴转动（参考 t=${fmt(detail.reconstruction.gear_cloud.reference_t_s, 2)} s）` : '—'}</b></div>
+                  ) : (
+                    <div><small>变化点云（移动组件）</small><b>{dynamicInfo?.available ? `${dynamicSamples.length} 个采样 · 共 ${(dynamicInfo.total_points ?? 0).toLocaleString()} pts（每采样 ≤ ${dynamicInfo.max_points_per_sample ?? '—'}）` : '—'}</b></div>
+                  )}
                   <div><small>输入签名</small><b>{detail.reconstruction?.input_signature ? `${detail.reconstruction.input_signature.slice(0, 12)}…（输入变化自动重跑 VGGT）` : '—'}</b></div>
                   {detail.kind === 'gear_rotation' && detail.reconstruction?.gear?.available && (
                     <>
@@ -1187,8 +1505,8 @@ export function MotionWorkspace({ onToast }: { onToast: (message: string) => voi
                 detail={detail}
                 caseData={caseData}
                 evaluation={evaluation}
-                cloudUrl={activeCloudUrl}
                 showCloud={showCloud}
+                showDynamic={showDynamic}
                 showAnnotations={showAnnotations}
                 resetKey={resetKey}
                 onCloudStatus={setCloudStatus}
@@ -1211,8 +1529,11 @@ export function MotionWorkspace({ onToast }: { onToast: (message: string) => voi
                 </div>
                 <div className="scene-overlay scene-top-right">
                   <div className="motion-toggle-row">
-                    <button className={`layer-button ${showCloud ? 'active' : ''}`} onClick={() => setShowCloud((v) => !v)}>
-                      {showCloud ? <Eye size={13} /> : <EyeOff size={13} />} VGGT 点云
+                    <button className={`layer-button ${showCloud ? 'active' : ''}`} data-layer="scene" onClick={() => setShowCloud((v) => !v)}>
+                      {showCloud ? <Eye size={13} /> : <EyeOff size={13} />} 场景点云
+                    </button>
+                    <button className={`layer-button ${showDynamic ? 'active' : ''}`} data-layer="dynamic" onClick={() => setShowDynamic((v) => !v)}>
+                      {showDynamic ? <Eye size={13} /> : <EyeOff size={13} />} 变化点云
                     </button>
                     <button className={`layer-button ${showAnnotations ? 'active' : ''}`} onClick={() => setShowAnnotations((v) => !v)}>
                       {showAnnotations ? <Eye size={13} /> : <EyeOff size={13} />} 3D 标注
@@ -1221,28 +1542,6 @@ export function MotionWorkspace({ onToast }: { onToast: (message: string) => voi
                       <RefreshCw size={13} /> 重置视角
                     </button>
                   </div>
-                  {cloudKeyframes.length > 1 && (
-                    <div className="motion-toggle-row motion-cloud-row">
-                      <span className="motion-cloud-label">点云来源（VGGT 关键帧）</span>
-                      <button
-                        className={`layer-button ${cloudMode === 'auto' ? 'active' : ''}`}
-                        data-cloud-mode="auto"
-                        onClick={() => setCloudMode('auto')}
-                      >
-                        随视频
-                      </button>
-                      {cloudKeyframes.map((kf) => (
-                        <button
-                          key={kf.index}
-                          className={`layer-button ${cloudMode === kf.index ? 'active' : ''}`}
-                          data-cloud-kf={kf.index}
-                          onClick={() => setCloudMode(kf.index)}
-                        >
-                          KF{kf.index + 1}
-                        </button>
-                      ))}
-                    </div>
-                  )}
                   {cloudStatus.state === 'loading' && <div className="layer-caption"><b>点云加载中…</b></div>}
                   {cloudStatus.state === 'error' && (
                     <div className="layer-caption error"><b>点云加载失败</b><span>{cloudStatus.message}</span></div>
@@ -1279,27 +1578,41 @@ export function MotionWorkspace({ onToast }: { onToast: (message: string) => voi
                       </span>
                     </>
                   )}
-                  <span
-                    className="motion-live-chip motion-cloud-chip"
-                    data-cloud-kf={activeCloudKf?.index ?? ''}
-                    data-cloud-mode={cloudMode === 'auto' ? 'auto' : 'manual'}
-                  >
-                    点云 KF{(activeCloudKf?.index ?? 0) + 1}（t={fmt(activeCloudKf?.t_s, 2)} s · {(activeCloudKf?.points ?? detail.reconstruction?.cloud_points ?? 0).toLocaleString()} pts）{cloudMode === 'auto' ? ' · 随视频关键帧' : ' · 手动选择'}
-                  </span>
+                  {detail.kind === 'gear_rotation' ? (
+                    <span
+                      className="motion-live-chip motion-change-chip"
+                      data-dyn-mode="gear"
+                      data-dyn-points={detail.reconstruction?.gear_cloud?.points ?? 0}
+                      data-dyn-angle={fmt(currentGearSample?.angle_deg, 1)}
+                    >
+                      变化点云：齿轮组件 {(detail.reconstruction?.gear_cloud?.points ?? 0).toLocaleString()} pts · 随实测转角 {fmt(currentGearSample?.angle_deg, 1)}°（橙红当前 / 青色参考位置）
+                    </span>
+                  ) : (
+                    <span
+                      className="motion-live-chip motion-change-chip"
+                      data-dyn-mode="object"
+                      data-dyn-index={currentDynamicIndex}
+                      data-dyn-points={currentDynamicSample?.count ?? 0}
+                      data-dyn-t={fmt(currentDynamicSample?.t, 2)}
+                    >
+                      变化点云：移动组件 {currentDynamicSample?.count ?? 0} pts · t={fmt(currentDynamicSample?.t, 2)} s（橙红当前 / 青色上一时刻）
+                    </span>
+                  )}
                 </div>
                 <div className="scene-overlay motion-legend">
                   {detail.kind === 'gear_rotation' ? (
                     <>
-                      <span><i className="legend-dot" style={{ background: '#4ade80' }} />3D 拟合齿轮平面 / 圆环（VGGT）</span>
-                      <span><i className="legend-dot" style={{ background: '#fb923c' }} />旋转相位标记与扫过角度</span>
-                      <span><i className="legend-dot" style={{ background: '#38bdf8' }} />平面内 u / v 轴</span>
+                      <span><i className="legend-dot" style={{ background: '#9ca3af' }} />VGGT 场景点云（5 关键帧合并，真实颜色）</span>
+                      <span><i className="legend-dot" style={{ background: '#ff5a4d' }} />齿轮组件点云·当前（随实测转角转动）</span>
+                      <span><i className="legend-dot" style={{ background: '#2dd4bf' }} />齿轮组件点云·参考位置（重建时刻）</span>
+                      <span><i className="legend-dot" style={{ background: '#4ade80' }} />拟合齿轮平面 / 圆环（VGGT）</span>
                     </>
                   ) : (
                     <>
+                      <span><i className="legend-dot" style={{ background: '#9ca3af' }} />VGGT 场景点云（5 关键帧合并，真实颜色）</span>
+                      <span><i className="legend-dot" style={{ background: '#ff5a4d' }} />变化点云·当前时刻（移动组件 3D 点簇）</span>
+                      <span><i className="legend-dot" style={{ background: '#2dd4bf' }} />变化点云·上一时刻旧位置</span>
                       <span><i className="legend-dot" style={{ background: '#4ade80' }} />监测区 3D 包围盒（VGGT 反投影）</span>
-                      <span><i className="legend-dot" style={{ background: '#ff5a4d' }} />区内移动目标 3D 质心/点簇</span>
-                      <span><i className="legend-dot" style={{ background: '#fbbf24' }} />区外移动目标</span>
-                      <span><i className="legend-dot" style={{ background: '#e879f9' }} />事件 3D 轨迹</span>
                     </>
                   )}
                 </div>

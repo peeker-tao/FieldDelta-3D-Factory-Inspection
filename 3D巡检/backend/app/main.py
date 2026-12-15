@@ -4560,7 +4560,9 @@ def motion_case_detail(case_id: str) -> dict[str, Any]:
 
 
 @app.post("/api/motion/cases/{case_id}/evaluate")
-def motion_case_evaluate(case_id: str, payload: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+def motion_case_evaluate(
+    case_id: str, payload: dict[str, Any] = Body(default={})
+) -> dict[str, Any]:
     try:
         return motion_demo.evaluate_by_id(case_id, payload)
     except motion_demo.MotionDemoError as exc:
