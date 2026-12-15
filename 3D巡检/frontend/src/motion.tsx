@@ -95,6 +95,15 @@ type ObjectSample = {
   objects: ObjectItem[];
 };
 
+type CloudKeyframe = {
+  index: number;
+  t_s: number;
+  frame_index?: number;
+  url: string;
+  points?: number;
+  image_url?: string;
+};
+
 type Gear3D = {
   available?: boolean;
   keyframe_t_s?: number;
@@ -144,6 +153,9 @@ type MotionCaseFile = {
   };
   reconstruction?: {
     cloud_url?: string;
+    cloud_keyframes?: CloudKeyframe[];
+    default_cloud_keyframe?: number;
+    input_signature?: string;
     cloud_points?: number;
     keyframes?: number;
     keyframes_meta?: KeyframeMeta[];
@@ -218,6 +230,9 @@ type MotionCaseDetail = {
     keyframes?: number;
     cloud_points?: number;
     cloud_url?: string;
+    cloud_keyframes?: CloudKeyframe[];
+    default_cloud_keyframe?: number;
+    input_signature?: string;
     scale_status?: string;
     coordinate_system?: string;
     cloud_frames?: number[];
@@ -284,6 +299,7 @@ type MotionSceneProps = {
   detail: MotionCaseDetail | null;
   caseData: MotionCaseFile | null;
   evaluation: MotionEvaluation | null;
+  cloudUrl: string | null;
   showCloud: boolean;
   showAnnotations: boolean;
   resetKey: number;
@@ -293,7 +309,7 @@ type MotionSceneProps = {
 const ARC_SEGMENTS = 72;
 
 const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function MotionScene(
-  { detail, caseData, evaluation, showCloud, showAnnotations, resetKey, onCloudStatus },
+  { detail, caseData, evaluation, cloudUrl, showCloud, showAnnotations, resetKey, onCloudStatus },
   ref,
 ) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -495,21 +511,14 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
     controls.update();
   }, [resetKey]);
 
-  // Load reconstructed point cloud
-  const cloudUrl = detail?.reconstruction?.cloud_url ?? null;
+  // Load reconstructed point cloud (switches with the selected VGGT keyframe)
+  const fittedRef = useRef(false);
   useEffect(() => {
     const cloudGroup = cloudGroupRef.current;
     if (!cloudGroup || !cloudUrl) return;
     const token = loadTokenRef.current + 1;
     loadTokenRef.current = token;
     onCloudStatus?.({ state: 'loading' });
-    while (cloudGroup.children.length) {
-      const child = cloudGroup.children.pop() as THREE.Points;
-      child.geometry?.dispose();
-      const mat = child.material as THREE.Material | THREE.Material[];
-      if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
-      else mat.dispose();
-    }
     const loader = new PLYLoader();
     loader.load(
       `${API}${cloudUrl}`,
@@ -535,25 +544,36 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
           transparent: true,
           opacity: 0.95,
         });
+        // Replace the previous cloud only when the new one is ready (no blank flicker).
+        while (cloudGroup.children.length) {
+          const child = cloudGroup.children.pop() as THREE.Points;
+          child.geometry?.dispose();
+          const oldMat = child.material as THREE.Material | THREE.Material[];
+          if (Array.isArray(oldMat)) oldMat.forEach((m) => m.dispose());
+          else oldMat?.dispose();
+        }
         const points = new THREE.Points(geometry, material);
         points.visible = showCloudRef.current;
         cloudGroup.add(points);
-        // Fit camera to reconstructed cloud bounds
-        const box = new THREE.Box3().setFromBufferAttribute(geometry.getAttribute('position') as THREE.BufferAttribute);
-        const localCenter = box.getCenter(new THREE.Vector3());
-        const sphere = box.getBoundingSphere(new THREE.Sphere());
-        const radius = Math.max(sphere.radius, 0.12);
-        // local (x, y, z) -> world (x, -y, -z) because root.rotation.x = PI
-        const worldCenter = new THREE.Vector3(localCenter.x, -localCenter.y, -localCenter.z);
-        const dir = new THREE.Vector3(0.18, 0.1, 1.0).normalize();
-        const pos = worldCenter.clone().addScaledVector(dir, radius * 1.65);
-        homeRef.current = { pos: pos.clone(), target: worldCenter.clone() };
-        const camera = cameraRef.current;
-        const controls = controlsRef.current;
-        if (camera && controls) {
-          camera.position.copy(pos);
-          controls.target.copy(worldCenter);
-          controls.update();
+        // Fit camera to reconstructed cloud bounds once per case; keyframe switches keep the view.
+        if (!fittedRef.current) {
+          fittedRef.current = true;
+          const box = new THREE.Box3().setFromBufferAttribute(geometry.getAttribute('position') as THREE.BufferAttribute);
+          const localCenter = box.getCenter(new THREE.Vector3());
+          const sphere = box.getBoundingSphere(new THREE.Sphere());
+          const radius = Math.max(sphere.radius, 0.12);
+          // local (x, y, z) -> world (x, -y, -z) because root.rotation.x = PI
+          const worldCenter = new THREE.Vector3(localCenter.x, -localCenter.y, -localCenter.z);
+          const dir = new THREE.Vector3(0.18, 0.1, 1.0).normalize();
+          const pos = worldCenter.clone().addScaledVector(dir, radius * 1.65);
+          homeRef.current = { pos: pos.clone(), target: worldCenter.clone() };
+          const camera = cameraRef.current;
+          const controls = controlsRef.current;
+          if (camera && controls) {
+            camera.position.copy(pos);
+            controls.target.copy(worldCenter);
+            controls.update();
+          }
         }
         onCloudStatus?.({ state: 'ready' });
       },
@@ -562,7 +582,7 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
         if (loadTokenRef.current !== token) return;
         onCloudStatus?.({
           state: 'error',
-          message: error instanceof Error ? error.message : '点云加载失败（cloud.ply 不可用）',
+          message: error instanceof Error ? error.message : '点云加载失败（cloud.ply / cloud_kfNN.ply 不可用）',
         });
       },
     );
@@ -790,6 +810,7 @@ export function MotionWorkspace({ onToast }: { onToast: (message: string) => voi
   const [videoDuration, setVideoDuration] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [showCloud, setShowCloud] = useState(true);
+  const [cloudMode, setCloudMode] = useState<'auto' | number>('auto');
   const [showAnnotations, setShowAnnotations] = useState(true);
   const [resetKey, setResetKey] = useState(0);
   const [cloudStatus, setCloudStatus] = useState<{ state: 'loading' | 'ready' | 'error'; message?: string }>({ state: 'loading' });
@@ -830,6 +851,7 @@ export function MotionWorkspace({ onToast }: { onToast: (message: string) => voi
     setZoomedEvidence('');
     setDisplayTime(0);
     setPlaying(false);
+    setCloudMode('auto');
     setCloudStatus({ state: 'loading' });
     setDetail(null);
     setCaseData(null);
@@ -937,6 +959,25 @@ export function MotionWorkspace({ onToast }: { onToast: (message: string) => voi
     if (videoDuration > 0) return videoDuration;
     return Number(detail?.video?.duration_s ?? 0) || 0;
   }, [videoDuration, detail]);
+
+  const cloudKeyframes = useMemo<CloudKeyframe[]>(() => detail?.reconstruction?.cloud_keyframes ?? [], [detail]);
+  const activeCloudKf = useMemo<CloudKeyframe | null>(() => {
+    if (!cloudKeyframes.length) return null;
+    if (cloudMode === 'auto') {
+      let best = cloudKeyframes[0];
+      let bestDist = Math.abs(best.t_s - displayTime);
+      for (const kf of cloudKeyframes) {
+        const d = Math.abs(kf.t_s - displayTime);
+        if (d < bestDist) {
+          best = kf;
+          bestDist = d;
+        }
+      }
+      return best;
+    }
+    return cloudKeyframes.find((kf) => kf.index === cloudMode) ?? cloudKeyframes[0];
+  }, [cloudKeyframes, cloudMode, displayTime]);
+  const activeCloudUrl = activeCloudKf?.url ?? detail?.reconstruction?.cloud_url ?? null;
 
   const togglePlay = useCallback(() => {
     const video = videoRef.current;
@@ -1109,6 +1150,9 @@ export function MotionWorkspace({ onToast }: { onToast: (message: string) => voi
                   <div><small>尺度状态</small><b>{detail.reconstruction?.scale_status ?? '相对尺度（未标定）'}</b></div>
                   <div><small>坐标系</small><b>{detail.reconstruction?.coordinate_system ?? 'VGGT 场景坐标（相对尺度）'}</b></div>
                   <div><small>点云来源帧</small><b>{detail.reconstruction?.cloud_frames?.join(', ') ?? '0'}</b></div>
+                  <div><small>每关键帧点云</small><b>{cloudKeyframes.length ? `${cloudKeyframes.length} 份（${cloudKeyframes.map((kf) => `KF${kf.index + 1}@${fmt(kf.t_s, 2)}s`).join(' / ')}）` : '—'}</b></div>
+                  <div><small>当前显示点云</small><b>{activeCloudKf ? `KF${activeCloudKf.index + 1} · ${(activeCloudKf.points ?? 0).toLocaleString()} pts${cloudMode === 'auto' ? '（随视频关键帧）' : '（手动）'}` : '—'}</b></div>
+                  <div><small>输入签名</small><b>{detail.reconstruction?.input_signature ? `${detail.reconstruction.input_signature.slice(0, 12)}…（输入变化自动重跑 VGGT）` : '—'}</b></div>
                   {detail.kind === 'gear_rotation' && detail.reconstruction?.gear?.available && (
                     <>
                       <div><small>齿轮平面拟合 RMS</small><b>{fmt(detail.reconstruction.gear.plane_rms, 4)}（相对尺度）</b></div>
@@ -1143,6 +1187,7 @@ export function MotionWorkspace({ onToast }: { onToast: (message: string) => voi
                 detail={detail}
                 caseData={caseData}
                 evaluation={evaluation}
+                cloudUrl={activeCloudUrl}
                 showCloud={showCloud}
                 showAnnotations={showAnnotations}
                 resetKey={resetKey}
@@ -1176,6 +1221,28 @@ export function MotionWorkspace({ onToast }: { onToast: (message: string) => voi
                       <RefreshCw size={13} /> 重置视角
                     </button>
                   </div>
+                  {cloudKeyframes.length > 1 && (
+                    <div className="motion-toggle-row motion-cloud-row">
+                      <span className="motion-cloud-label">点云来源（VGGT 关键帧）</span>
+                      <button
+                        className={`layer-button ${cloudMode === 'auto' ? 'active' : ''}`}
+                        data-cloud-mode="auto"
+                        onClick={() => setCloudMode('auto')}
+                      >
+                        随视频
+                      </button>
+                      {cloudKeyframes.map((kf) => (
+                        <button
+                          key={kf.index}
+                          className={`layer-button ${cloudMode === kf.index ? 'active' : ''}`}
+                          data-cloud-kf={kf.index}
+                          onClick={() => setCloudMode(kf.index)}
+                        >
+                          KF{kf.index + 1}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   {cloudStatus.state === 'loading' && <div className="layer-caption"><b>点云加载中…</b></div>}
                   {cloudStatus.state === 'error' && (
                     <div className="layer-caption error"><b>点云加载失败</b><span>{cloudStatus.message}</span></div>
@@ -1212,6 +1279,13 @@ export function MotionWorkspace({ onToast }: { onToast: (message: string) => voi
                       </span>
                     </>
                   )}
+                  <span
+                    className="motion-live-chip motion-cloud-chip"
+                    data-cloud-kf={activeCloudKf?.index ?? ''}
+                    data-cloud-mode={cloudMode === 'auto' ? 'auto' : 'manual'}
+                  >
+                    点云 KF{(activeCloudKf?.index ?? 0) + 1}（t={fmt(activeCloudKf?.t_s, 2)} s · {(activeCloudKf?.points ?? detail.reconstruction?.cloud_points ?? 0).toLocaleString()} pts）{cloudMode === 'auto' ? ' · 随视频关键帧' : ' · 手动选择'}
+                  </span>
                 </div>
                 <div className="scene-overlay motion-legend">
                   {detail.kind === 'gear_rotation' ? (

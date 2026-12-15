@@ -494,6 +494,9 @@
 .motion-canvas-overlay{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(7,18,26,.72);z-index:3}
 .motion-toggle-row{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
 .motion-toggle-row .layer-button{display:inline-flex;align-items:center;gap:4px}
+.motion-cloud-row{align-items:center;gap:5px;margin-top:6px;justify-content:flex-end;background:rgba(8,20,28,.72);border:1px solid #1b3340;border-radius:8px;padding:4px 6px}
+.motion-cloud-label{font-size:8px;color:#8fa9ae;font-family:var(--mono)}
+.motion-cloud-chip{border-color:#2f665a;color:#c9f5e6}
 .motion-stage .layer-caption.error{color:#ffb4aa}
 .motion-live{left:14px;bottom:14px;display:flex;gap:6px;align-items:center;flex-wrap:wrap;max-width:calc(100% - 28px)}
 .motion-live-chip{font-size:9px;font-family:var(--mono);border:1px solid #23404c;border-radius:6px;background:rgba(8,20,28,.82);color:#cfe3e6;padding:3px 7px;backdrop-filter:blur(3px)}

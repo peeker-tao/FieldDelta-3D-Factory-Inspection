@@ -43,7 +43,13 @@ def main() -> None:
         "--cloud-frames",
         type=str,
         default="0",
-        help="用于点云导出的关键帧索引（逗号分隔；默认仅用关键帧 0，避免运动目标导致多帧位姿不一致）",
+        help="cloud.ply 使用哪些关键帧（逗号分隔；默认仅关键帧 0，避免运动目标多帧融合干扰）",
+    )
+    parser.add_argument(
+        "--input-signature",
+        type=str,
+        default="",
+        help="输入签名（视频/关键帧哈希），用于缓存失效检查，写入 vggt_frames.json",
     )
     args = parser.parse_args()
 
@@ -147,13 +153,7 @@ def main() -> None:
             }
         )
 
-    selected_frames = {
-        int(x) for x in str(args.cloud_frames).split(",") if x.strip().isdigit()
-    }
-    flat_points, flat_colors = [], []
-    for idx in sorted(selected_frames):
-        if not 0 <= idx < len(images):
-            continue
+    def frame_valid_mask(idx: int) -> np.ndarray:
         valid = (
             np.isfinite(points[idx]).all(axis=-1)
             & np.isfinite(depths_2d[idx])
@@ -167,9 +167,47 @@ def main() -> None:
             tr["pad_top"] : tr["pad_top"] + tr["resized_height"],
             tr["pad_left"] : tr["pad_left"] + tr["resized_width"],
         ] = True
-        valid &= region
-        pts = points[idx][valid]
-        cols = colors[idx][valid]
+        return valid & region
+
+    def write_ply(path: Path, pts: np.ndarray, cols: np.ndarray) -> None:
+        with path.open("w", encoding="ascii") as f:
+            f.write("ply\nformat ascii 1.0\ncomment source=facebookresearch/vggt official model output\n")
+            f.write(f"element vertex {len(pts)}\nproperty float x\nproperty float y\nproperty float z\n")
+            f.write("property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n")
+            for p, c in zip(pts, cols):
+                f.write(f"{p[0]:.6f} {p[1]:.6f} {p[2]:.6f} {int(c[0])} {int(c[1])} {int(c[2])}\n")
+
+    def capped(pts: np.ndarray, cols: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        if len(pts) > args.max_points:
+            sel = np.linspace(0, len(pts) - 1, args.max_points, dtype=np.int64)
+            return pts[sel], cols[sel]
+        return pts, cols
+
+    # 每个关键帧各自反投影一份彩色点云（同一 VGGT 世界坐标），供前端随输入关键帧切换
+    per_keyframe: list[dict] = []
+    for idx in range(len(images)):
+        mask = frame_valid_mask(idx)
+        pts = points[idx][mask]
+        cols = colors[idx][mask]
+        if not len(pts):
+            continue
+        pts, cols = capped(pts, cols)
+        kf_path = out_dir / f"cloud_kf{idx:02d}.ply"
+        write_ply(kf_path, pts, cols)
+        per_keyframe.append({"index": idx, "file": kf_path.name, "points": int(len(pts))})
+    print(f"每关键帧点云：{[(e['file'], e['points']) for e in per_keyframe]}", flush=True)
+
+    # 默认 cloud.ply 使用 --cloud-frames 指定的关键帧（默认仅关键帧 0）
+    selected_frames = {
+        int(x) for x in str(args.cloud_frames).split(",") if x.strip().isdigit()
+    }
+    flat_points, flat_colors = [], []
+    for idx in sorted(selected_frames):
+        if not 0 <= idx < len(images):
+            continue
+        mask = frame_valid_mask(idx)
+        pts = points[idx][mask]
+        cols = colors[idx][mask]
         if len(pts):
             flat_points.append(pts)
             flat_colors.append(cols)
@@ -177,17 +215,10 @@ def main() -> None:
         raise SystemExit("深度图中没有通过置信度阈值的有效点")
     all_points = np.concatenate(flat_points)
     all_colors = np.concatenate(flat_colors)
-    if len(all_points) > args.max_points:
-        sel = np.linspace(0, len(all_points) - 1, args.max_points, dtype=np.int64)
-        all_points, all_colors = all_points[sel], all_colors[sel]
+    all_points, all_colors = capped(all_points, all_colors)
 
     ply_path = out_dir / "cloud.ply"
-    with ply_path.open("w", encoding="ascii") as f:
-        f.write("ply\nformat ascii 1.0\ncomment source=facebookresearch/vggt official model output\n")
-        f.write(f"element vertex {len(all_points)}\nproperty float x\nproperty float y\nproperty float z\n")
-        f.write("property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n")
-        for p, c in zip(all_points, all_colors):
-            f.write(f"{p[0]:.6f} {p[1]:.6f} {p[2]:.6f} {int(c[0])} {int(c[1])} {int(c[2])}\n")
+    write_ply(ply_path, all_points, all_colors)
 
     np.savez_compressed(
         out_dir / "vggt_cache.npz",
@@ -207,6 +238,8 @@ def main() -> None:
         "depth_shape": list(depths_2d.shape),
         "cloud_points": int(len(all_points)),
         "cloud_frames": sorted(selected_frames),
+        "per_keyframe_clouds": per_keyframe,
+        "input_signature": args.input_signature or None,
         "confidence_threshold": args.confidence_threshold,
         "scale_status": "相对尺度（VGGT 未标定）",
         "transforms": transforms,

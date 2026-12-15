@@ -27,6 +27,7 @@ fault detector.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import shutil
@@ -46,6 +47,7 @@ SOURCE_DIR = MOTION_DIR / "source"
 CASES_DIR = MOTION_DIR / "cases"
 VGGT_PYTHON = ROOT / ".venv-vggt" / "Scripts" / "python.exe"
 WORKER = ROOT / "scripts" / "motion_vggt_worker.py"
+PIPELINE_VERSION = "motion-vggt-v2-per-keyframe-clouds"
 
 
 # ---------------------------------------------------------------------------
@@ -249,8 +251,36 @@ def rolling_median(values: list[float], window: int) -> list[float]:
 # VGGT reconstruction and 3D helpers
 
 
-def ensure_vggt_case(case: dict, case_dir: Path, video_path: Path) -> dict:
-    """Extract keyframes and run VGGT -> cloud.ply / vggt_cache.npz / vggt_frames.json."""
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def vggt_input_signature(video_path: Path, keyframes: list[dict], frames_dir: Path) -> str:
+    """Fingerprint of everything that shapes the VGGT output (input -> output link)."""
+    payload = {
+        "pipeline": PIPELINE_VERSION,
+        "video_sha256": _sha256_file(video_path),
+        "keyframe_frames": [kf["frame_index"] for kf in keyframes],
+        "keyframe_times_s": [kf["t_s"] for kf in keyframes],
+        "keyframe_image_sha256": [_sha256_file(frames_dir / Path(kf["image"]).name) for kf in keyframes],
+        "cloud_frames": "0",
+        "confidence_threshold": 1.0,
+        "max_points": 160_000,
+    }
+    return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def ensure_vggt_case(case: dict, case_dir: Path, video_path: Path, force: bool = False) -> dict:
+    """Extract keyframes and run VGGT -> cloud.ply / cloud_kfNN.ply / vggt_cache.npz / vggt_frames.json.
+
+    The cached VGGT result is reused ONLY when the input signature matches
+    (video content + keyframe frames/times + worker parameters); any input change
+    re-runs VGGT so the output point clouds follow the input.
+    """
     meta_path = case_dir / "vggt_frames.json"
     frames_dir = case_dir / "frames"
     frames_dir.mkdir(parents=True, exist_ok=True)
@@ -280,7 +310,27 @@ def ensure_vggt_case(case: dict, case_dir: Path, video_path: Path) -> dict:
     if len(keyframes) < 2:
         raise SystemExit(f"{case['id']}: 关键帧不足 2 张")
 
-    need_run = not (meta_path.is_file() and (case_dir / "cloud.ply").is_file() and (case_dir / "vggt_cache.npz").is_file())
+    signature = vggt_input_signature(video_path, keyframes, frames_dir)
+    cache_ok = False
+    cache_reason = "missing"
+    if meta_path.is_file() and (case_dir / "cloud.ply").is_file() and (case_dir / "vggt_cache.npz").is_file():
+        try:
+            prev_meta = _json_load(meta_path)
+        except Exception:  # noqa: BLE001
+            prev_meta = {}
+        prev_sig = prev_meta.get("input_signature")
+        per_kf = prev_meta.get("per_keyframe_clouds") or []
+        clouds_ok = len(per_kf) == len(keyframes) and all((case_dir / str(c["file"])).is_file() for c in per_kf)
+        if prev_sig == signature and clouds_ok:
+            cache_ok = True
+        elif not prev_sig:
+            cache_reason = "旧缓存缺少输入签名"
+        elif prev_sig != signature:
+            cache_reason = "输入已变化（视频/关键帧/参数），输入签名不一致"
+        else:
+            cache_reason = "关键帧点云不完整"
+
+    need_run = force or not cache_ok
     if need_run:
         if not VGGT_PYTHON.is_file():
             raise SystemExit(f"缺少 VGGT 虚拟环境：{VGGT_PYTHON}")
@@ -295,15 +345,18 @@ def ensure_vggt_case(case: dict, case_dir: Path, video_path: Path) -> dict:
             "cpu",
             "--cloud-frames",
             "0",
+            "--input-signature",
+            signature,
         ]
-        print(f"[vggt] {case['id']} 运行 VGGT：{len(keyframes)} 关键帧（CPU，约 30-60 s）…", flush=True)
+        why = "强制重跑" if force else cache_reason
+        print(f"[vggt] {case['id']} 运行 VGGT：{len(keyframes)} 关键帧（{why}；CPU，约 30-60 s）…", flush=True)
         started = time.time()
         proc = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8", errors="ignore")
         if proc.returncode != 0:
             raise SystemExit(f"VGGT 失败（{case['id']}）：\n{proc.stdout[-2000:]}\n{proc.stderr[-2000:]}")
         print(f"[vggt] {case['id']} 完成，用时 {time.time() - started:.1f} s", flush=True)
     else:
-        print(f"[vggt] {case['id']} 复用已有重建结果", flush=True)
+        print(f"[vggt] {case['id']} 复用已有重建结果（输入签名一致 {signature[:12]}）", flush=True)
 
     vggt_meta = _json_load(meta_path)
     transforms = vggt_meta.get("transforms") or []
@@ -1008,44 +1061,9 @@ def build_case(case: dict, sources: dict, reuse_vggt: bool = True) -> dict:
             cap.release()
     info = probe_video(video_dst)
 
-    if reuse_vggt and (case_dir / "vggt_frames.json").is_file() and (case_dir / "cloud.ply").is_file():
-        frames_dir = case_dir / "frames"
-        frames_dir.mkdir(parents=True, exist_ok=True)
-        key_meta_path = case_dir / "keyframes.json"
-        vggt_meta = _json_load(case_dir / "vggt_frames.json")
-        transforms = vggt_meta.get("transforms") or []
-        cap = cv2.VideoCapture(str(video_dst))
-        keyframes = []
-        for i, t_s in enumerate(case["keyframe_times_s"]):
-            idx = int(round(min(max(t_s, 0.0), max(info["duration_s"] - 0.05, 0.0)) * info["fps"]))
-            frame = read_frame(cap, idx)
-            if frame is None:
-                continue
-            img_path = frames_dir / f"frame_{i:02d}.jpg"
-            cv2.imwrite(str(img_path), frame)
-            kf = {
-                "index": i,
-                "t_s": round(idx / info["fps"], 3),
-                "frame_index": idx,
-                "image": f"frames/{img_path.name}",
-            }
-            if i < len(transforms):
-                kf["transform"] = transforms[i]
-            if i < len(vggt_meta.get("extrinsics_camera_from_world", [])):
-                kf["extrinsics_camera_from_world"] = vggt_meta["extrinsics_camera_from_world"][i]
-                kf["intrinsics"] = vggt_meta["intrinsics"][i]
-            kf["image_url"] = f"/data/motion/cases/{case_id}/{kf['image']}"
-            keyframes.append(kf)
-        cap.release()
-        _json_dump(key_meta_path, keyframes)
-        if len(keyframes) < 2:
-            recons = ensure_vggt_case(case, case_dir, video_dst)
-            keyframes = recons["keyframes"]
-            vggt_meta = recons["vggt_meta"]
-    else:
-        recons = ensure_vggt_case(case, case_dir, video_dst)
-        keyframes = recons["keyframes"]
-        vggt_meta = recons["vggt_meta"]
+    recons = ensure_vggt_case(case, case_dir, video_dst, force=not reuse_vggt)
+    keyframes = recons["keyframes"]
+    vggt_meta = recons["vggt_meta"]
 
     cache = load_vggt_cache(case_dir)
     cloud_pts, _ = read_ply_ascii(case_dir / "cloud.ply")
@@ -1057,6 +1075,36 @@ def build_case(case: dict, sources: dict, reuse_vggt: bool = True) -> dict:
         "center": [round(float(x), 5) for x in (cmin + cmax) / 2],
     }
 
+    per_kf_clouds = {int(c["index"]): c for c in (vggt_meta.get("per_keyframe_clouds") or []) if isinstance(c, dict) and "index" in c}
+    cloud_keyframes = []
+    for kf in keyframes:
+        entry = per_kf_clouds.get(int(kf["index"]))
+        if not entry:
+            continue
+        cloud_keyframes.append(
+            {
+                "index": kf["index"],
+                "t_s": kf["t_s"],
+                "frame_index": kf["frame_index"],
+                "url": f"/data/motion/cases/{case_id}/{entry['file']}",
+                "points": int(entry.get("points") or 0),
+                "image_url": kf["image_url"],
+                "transform": kf.get("transform"),
+            }
+        )
+    if not cloud_keyframes:
+        cloud_keyframes = [
+            {
+                "index": keyframes[0]["index"],
+                "t_s": keyframes[0]["t_s"],
+                "frame_index": keyframes[0]["frame_index"],
+                "url": f"/data/motion/cases/{case_id}/cloud.ply",
+                "points": int(vggt_meta.get("cloud_points") or len(cloud_pts)),
+                "image_url": keyframes[0]["image_url"],
+                "transform": keyframes[0].get("transform"),
+            }
+        ]
+
     reconstruction = {
         "engine": "VGGT-1B（facebook/VGGT-1B 官方权重，本地推理）",
         "model": "facebook/VGGT-1B",
@@ -1065,6 +1113,10 @@ def build_case(case: dict, sources: dict, reuse_vggt: bool = True) -> dict:
         "keyframes": len(keyframes),
         "cloud_points": int(vggt_meta.get("cloud_points") or len(cloud_pts)),
         "cloud_url": f"/data/motion/cases/{case_id}/cloud.ply",
+        "cloud_keyframes": cloud_keyframes,
+        "default_cloud_keyframe": 0,
+        "input_signature": vggt_meta.get("input_signature"),
+        "pipeline_version": PIPELINE_VERSION,
         "scale_status": "相对尺度（VGGT 未标定）",
         "coordinate_system": "VGGT 场景坐标（相对尺度；相机位姿与深度由 VGGT 估计）",
         "cloud_frames": vggt_meta.get("cloud_frames", [0]),
@@ -1081,7 +1133,7 @@ def build_case(case: dict, sources: dict, reuse_vggt: bool = True) -> dict:
             }
             for kf in keyframes
         ],
-        "note": "真实视频关键帧经官方 VGGT-1B 推理得到深度/相机位姿并反投影为彩色点云；运动目标会干扰静态场景假设，因此点云取关键帧 0 反投影；运动 3D 位置由最近关键帧深度反投影，坐标为相对尺度。",
+        "note": "真实视频关键帧经官方 VGGT-1B 推理得到深度/相机位姿；每个关键帧各自反投影为彩色点云（cloud_kfNN.ply，同一 VGGT 世界坐标），默认 cloud.ply 取关键帧 0，界面可随视频时间切换关键帧点云（输入关键帧 → 输出点云联动）；运动目标会干扰静态场景假设，因此不做多帧融合；修改输入（视频/关键帧时间）会改变输入签名并自动重跑 VGGT；坐标为相对尺度。",
     }
 
     if case["kind"] == "gear_rotation":
@@ -1202,6 +1254,8 @@ def _registry_entry(payload: dict) -> dict:
         "source": payload["source"],
         "video_url": payload["video"]["url"],
         "cloud_url": payload["reconstruction"]["cloud_url"],
+        "cloud_keyframes": payload["reconstruction"].get("cloud_keyframes", []),
+        "input_signature": payload["reconstruction"].get("input_signature"),
         "cloud_points": payload["reconstruction"]["cloud_points"],
         "duration_s": payload["video"]["duration_s"],
         "width": payload["video"]["width"],

@@ -66,6 +66,10 @@ STAGE_JS = r"""
       paused: video.paused,
     } : null,
     liveChips: [...document.querySelectorAll('.motion-live-chip')].map((n) => n.textContent.trim()),
+    cloudKf: document.querySelector('.motion-cloud-chip')?.dataset?.cloudKf ?? null,
+    cloudMode: document.querySelector('.motion-cloud-chip')?.dataset?.cloudMode ?? null,
+    cloudChip: q('.motion-cloud-chip'),
+    cloudButtons: [...document.querySelectorAll('.motion-cloud-row .layer-button')].map((b) => b.textContent.trim()),
     liveState: q('.motion-live .motion-state-chip'),
     overallStatus: q('.motion-right .motion-panel .motion-state-chip'),
     overallText: q('.motion-overall'),
@@ -273,10 +277,15 @@ def main() -> int:
         for case in listing.get("cases", []):
             cid = case["id"]
             detail = api_get(f"/api/motion/cases/{cid}")
+            cloud_keyframes = (detail.get("reconstruction") or {}).get("cloud_keyframes") or []
+            per_kf_status = [fetch_status(str(kf.get("url")))[0] for kf in cloud_keyframes]
             assets[cid] = {
                 "detail_status": 200 if detail.get("id") == cid else 0,
                 "video": fetch_status(case["video_url"]),
                 "cloud": fetch_status(case["cloud_url"]),
+                "cloud_keyframes": len(cloud_keyframes),
+                "cloud_keyframe_status": per_kf_status,
+                "input_signature": (detail.get("reconstruction") or {}).get("input_signature"),
                 "case_json": fetch_status(case["case_url"]),
                 "evidence": fetch_status("/" + case["evidence"][0]) if case.get("evidence") else None,
                 "evaluation_status": (detail.get("evaluation") or {}).get("summary", {}).get("overall_status"),
@@ -290,6 +299,8 @@ def main() -> int:
                 status = assets[cid][key][0]
                 if status != 200:
                     raise RuntimeError(f"资产不可访问：{cid} {key} -> {assets[cid][key]}")
+            if not cloud_keyframes or any(s != 200 for s in per_kf_status):
+                raise RuntimeError(f"每关键帧点云不可访问：{cid} -> {per_kf_status}")
         report["checks"]["assets"] = assets
         eval_probe = api_get("/api/motion/cases/gear-clock-30674")
         report["checks"]["gear_default_evaluation"] = eval_probe.get("evaluation", {}).get("summary")
@@ -321,6 +332,9 @@ def main() -> int:
             "event_count": gear_state["eventCount"],
             "live_chips": gear_state["liveChips"],
             "metrics": gear_state["metrics"],
+            "cloud_kf": gear_state["cloudKf"],
+            "cloud_chip": gear_state["cloudChip"],
+            "cloud_buttons": gear_state["cloudButtons"],
             "evidence_ok": any(e["ok"] for e in gear_state["evidence"]),
             "evidence_loaded": sum(1 for e in gear_state["evidence"] if e["ok"]),
             "evidence_count": len(gear_state["evidence"]),
@@ -336,6 +350,81 @@ def main() -> int:
         assert "相对尺度" in str(gear_state["reconstructionText"]), "应标注 VGGT 相对尺度"
         assert len(gear_state["declarations"]) >= 3, "应列出如实声明"
         assert gear_state["evidence"] and any(e["ok"] for e in gear_state["evidence"]), "证据图应加载"
+
+        # per-keyframe cloud: auto follows video keyframes, manual button selects KF
+        seek_js = """(t) => {
+          const input = document.querySelector('.motion-timeline input[type=range]');
+          if (!input) return false;
+          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+          setter?.call(input, String(t));
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          input.dispatchEvent(new Event('change', { bubbles: true }));
+          const video = document.querySelector('.motion-video-box video');
+          if (video) video.currentTime = t;
+          return true;
+        }"""
+        gear_cloud_keyframes = ((detail := api_get("/api/motion/cases/gear-clock-30674")).get("reconstruction") or {}).get("cloud_keyframes") or []
+        assert len(gear_cloud_keyframes) >= 2, "齿轮用例应有多个关键帧点云"
+        assert gear_state["cloudKf"] == "0", f"默认应显示 KF1 点云，实际 {gear_state['cloudKf']}"
+        assert "点云 KF1" in str(gear_state["cloudChip"]), "应显示当前点云关键帧来源"
+
+        kf2_time = float(gear_cloud_keyframes[1]["t_s"])
+        cdp.evaluate(f"(() => {{ const f = {seek_js}; return f({kf2_time}); }})()")
+        cdp.wait_js(
+            "(() => { const chip = document.querySelector('.motion-cloud-chip'); return chip && chip.dataset.cloudKf === '1' && !document.querySelector('.motion-stage .layer-caption')?.textContent?.includes('加载中'); })()",
+            20,
+            "随视频关键帧切换到 KF2 点云",
+        )
+        auto_kf2 = cdp.evaluate(STAGE_JS)
+        report["checks"]["cloud_auto_follow"] = {
+            "video_time": kf2_time,
+            "cloud_kf": auto_kf2["cloudKf"],
+            "cloud_mode": auto_kf2["cloudMode"],
+            "cloud_chip": auto_kf2["cloudChip"],
+            "cloud_buttons": auto_kf2["cloudButtons"],
+        }
+        assert auto_kf2["cloudMode"] == "auto", "应处于随视频自动模式"
+        assert auto_kf2["cloudKf"] == "1", "视频时间到 KF2 时应加载 KF2 点云"
+        report["screenshots"].append(cdp.screenshot("02a_motion_cloud_kf2.png"))
+
+        # manual select KF3 regardless of time
+        clicked_kf3 = cdp.evaluate(
+            """(() => {
+              const b = [...document.querySelectorAll('.motion-cloud-row .layer-button')].find((n) => n.dataset.cloudKf === '2');
+              if (!b) return false;
+              b.click();
+              return true;
+            })()"""
+        )
+        assert clicked_kf3, "应能找到并点击 KF3 点云按钮"
+        cdp.wait_js(
+            "(() => { const chip = document.querySelector('.motion-cloud-chip'); return chip && chip.dataset.cloudKf === '2' && chip.dataset.cloudMode === 'manual' && !document.querySelector('.motion-stage .layer-caption')?.textContent?.includes('加载中'); })()",
+            20,
+            "手动选择 KF3 点云",
+        )
+        manual_kf3 = cdp.evaluate(STAGE_JS)
+        report["checks"]["cloud_manual_select"] = {
+            "cloud_kf": manual_kf3["cloudKf"],
+            "cloud_mode": manual_kf3["cloudMode"],
+            "cloud_chip": manual_kf3["cloudChip"],
+        }
+        assert manual_kf3["cloudKf"] == "2", "手动选择应加载 KF3 点云"
+        # back to auto + KF1
+        clicked_auto = cdp.evaluate(
+            """(() => {
+              const b = document.querySelector('.motion-cloud-row .layer-button[data-cloud-mode="auto"]');
+              if (!b) return false;
+              b.click();
+              return true;
+            })()"""
+        )
+        assert clicked_auto, "应能找到并点击随视频点云按钮"
+        cdp.evaluate(f"(() => {{ const f = {seek_js}; return f(0.5); }})()")
+        cdp.wait_js(
+            "(() => { const chip = document.querySelector('.motion-cloud-chip'); return chip && chip.dataset.cloudKf === '0' && chip.dataset.cloudMode === 'auto' && !document.querySelector('.motion-stage .layer-caption')?.textContent?.includes('加载中'); })()",
+            20,
+            "回到随视频模式与 KF1 点云",
+        )
 
         # set target_rpm far away -> deviation/stop events appear
         set_range_or_number(cdp, ".motion-form input[type=number]", "1.2")

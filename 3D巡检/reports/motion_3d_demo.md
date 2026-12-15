@@ -34,8 +34,9 @@
   └─ scripts/prepare_motion_demo_data.py    → data/motion/cases/<id>/
         ├─ 关键帧抽取（每例 3 帧，写入 frames/frame_XX.jpg）
         ├─ scripts/motion_vggt_worker.py（.venv-vggt + 官方 VGGT-1B，CPU）
-        │     → cloud.ply（关键帧 0 反投影彩色点云，152,292 点）
-        │     → vggt_cache.npz / vggt_frames.json（深度、置信度、内参、外参、transforms）
+        │     → cloud.ply（默认关键帧 0 反投影彩色点云，152,292 点）
+        │     → cloud_kf00/01/02.ply（每个关键帧各自反投影一份，同一 VGGT 世界坐标）
+        │     → vggt_cache.npz / vggt_frames.json（深度、置信度、内参、外参、transforms、input_signature）
         ├─ 齿轮：analyze_gear（ROI 内 Farneback 光流 → 加权稳健拟合 v = ω×(p−c)+t，IRLS 抗外点）
         │        + fit_gear_3d（ROI 圆环采样深度反投影 → PCA 平面拟合 → 圆心/法向/u-v 轴/圆环半径/平面 RMS）
         ├─ 物体：analyze_objects（光流 → 网格点 RANSAC 拟合相机相似变换扣除全局抖动 → 残差光流阈值
@@ -50,7 +51,8 @@
 
 ### 关键实现要点
 
-- **真实推理**：`scripts/motion_vggt_worker.py` 加载官方 `third_party/vggt-main` 与 `models/vggt-1b/model.pt`，输入 518×518 补边，输出每关键帧深度/置信度/相机外参（camera-from-world, OpenCV）与内参；点云取关键帧 0 反投影（运动目标会破坏静态场景假设，故不跨帧融合点云，逐帧深度仍用于运动目标 3D 反投影）。
+- **真实推理**：`scripts/motion_vggt_worker.py` 加载官方 `third_party/vggt-main` 与 `models/vggt-1b/model.pt`，输入 518×518 补边，输出每关键帧深度/置信度/相机外参（camera-from-world, OpenCV）与内参；**每个关键帧各自反投影为彩色点云 `cloud_kfNN.ply`**（同一 VGGT 世界坐标），默认 `cloud.ply` 取关键帧 0；运动目标会破坏静态场景假设，故不做多帧融合点云，逐帧深度仍用于运动目标 3D 反投影。
+- **输入 → 输出联动（缓存失效）**：VGGT 结果缓存不再只看文件是否存在，而是比较 **输入签名**（`PIPELINE_VERSION` + 视频内容 SHA-256 + 关键帧帧号/时间 + 关键帧图像 SHA-256 + worker 参数）并校验每关键帧点云是否齐全；修改输入（换视频、改关键帧时间/个数）会自动重跑 VGGT，重新生成 `cloud.ply` 与 `cloud_kfNN.ply`，签名写入 `vggt_frames.json` 与 `case.json`（`reconstruction.input_signature`），界面左栏也展示该签名；只有输入未变时才复用缓存。此前“改输入但点云不变”的问题由此修复。
 - **相机运动补偿**：真实手持/云台素材存在整体画面位移（如包裹传送带用例峰值整体位移 2.23 px/0.12 s）。物体检测先在全帧网格光流上 RANSAC 拟合相似变换，仅当内点比例 ≥ 0.35 时扣除全局运动，再对残差光流做阈值分割（`camera_motion_px` 写入每个采样，UI 实时显示）。
 - **3D 标注几何**：
   - 齿轮：3D 圆心、法向、平面内 u/v 轴（由相机右/下方向投影到平面得到）、圆环半径、平面拟合 RMS、内点/采样点；前端用这些真实拟合结果绘制 3D 平面框、圆环、法向与随时间插值的旋转相位标记 + 扫过角度弧线。
@@ -92,19 +94,20 @@
 - 顶部导航新增 **「真实运动 3D 标注」**（`frontend/src/motion.tsx`，独立工作区 `MotionWorkspace`；也可用 `?mode=motion` 直接进入）。
 - 三栏布局：
   - 左栏：4 个真实运动用例卡片（类型徽标、素材标题、摘要指标）、「真实素材来源与许可」卡片（素材标题、提供方/作者、许可、数据属性、分辨率/帧率、原始页面/许可链接、署名与说明）、「三维重建（VGGT-1B）」卡片（引擎/模型/设备/耗时/关键帧/点云数/尺度状态/坐标系/点云来源帧/齿轮平面 RMS 与圆环半径 或 监测区 3D 包围盒）、「声明与边界」清单；
-  - 中栏：Three.js 三维场景（`PLYLoader` 加载重建点云；齿轮绘制 3D 平面框/圆环/u-v 轴/法向/旋转相位标记/扫过角度弧线；物体绘制监测区 3D 包围盒/逐采样 3D 目标点簇/3D 质心球与环/事件 3D 轨迹）+ 顶部浮层切换（VGGT 点云 / 3D 标注 / 重置视角）+ 实时读数（t、实测转速与累计角/残差运动与相机位移补偿与区内目标数、当前状态）+ 真实视频播放区（播放/暂停、时间轴、异常时段色带、VGGT 关键帧标记可点击跳转、标注证据缩略图可点击放大）；
+  - 中间栏：Three.js 三维场景（`PLYLoader` 加载重建点云；齿轮绘制 3D 平面框/圆环/u-v 轴/法向/旋转相位标记/扫过角度弧线；物体绘制监测区 3D 包围盒/逐采样 3D 目标点簇/3D 质心球与环/事件 3D 轨迹）+ 顶部浮层切换（VGGT 点云 / 3D 标注 / 重置视角 / **点云来源：随视频、KF1、KF2、KF3**）+ 实时读数（t、实测转速与累计角/残差运动与相机位移补偿与区内目标数、当前状态、**当前点云 KF 来源与点数**）+ 真实视频播放区（播放/暂停、时间轴、异常时段色带、VGGT 关键帧标记可点击跳转、标注证据缩略图可点击放大）；**默认「随视频」：视频时间落在哪个关键帧区间就加载该关键帧的 VGGT 点云，拖时间轴/播放/点击 KF 标记都会切换输出点云；也可手动选择 KF1/KF2/KF3；切关键帧不重置相机视角**；
   - 右栏：运动异常判定（整体状态、实测指标）、判定参数（齿轮：目标转速、偏差阈值、停转阈值、偏差持续、停转持续、用实测中位转速作目标、恢复默认；物体：仅区内判定、最小面积、最短持续时间、间隙合并容差、事件标签、恢复默认）、判定事件列表（点击跳转峰值时间并同步 3D 标注）、证据网格（点击放大）与尺度/测量说明。
 - 视频时间轴与三维动画同步：`requestAnimationFrame` 读取 `video.currentTime`，齿轮按相邻采样线性插值转角驱动相位标记与扫过弧线，物体按最近采样切换 3D 目标点簇。
 
 ## 6. 软件验收（真实素材 + 软件联调）
 
-- **后端单元测试**：新增 `backend/tests/test_motion.py` 11 项（用例列表/注册表缺失、404 与非法 ID、齿轮停转/反转/偏低/无法测量、参数变化重算、物体间隙合并与小目标过滤、关闭区内判定、public detail 声明与 case_json_url、视频路径越界拒绝、注册表缺失空列表）；全套 `python -m unittest discover -s backend\tests -t .` **94 项通过**。
+- **后端单元测试**：新增 `backend/tests/test_motion.py` 12 项（用例列表/注册表缺失、404 与非法 ID、齿轮停转/反转/偏低/无法测量、参数变化重算、物体间隙合并与小目标过滤、关闭区内判定、public detail 声明/每关键帧点云/输入签名、视频路径越界拒绝、注册表缺失空列表）；全套 `python -m unittest discover -s backend\tests -t .` **95 项通过**。
 - **浏览器端到端验收**：`scripts/verify_motion_demo.py`（无头 Chrome + CDP，1720×1040，`data/verification/motion/acceptance_result.json`，`status=passed`，2026-12-15 23:10:31~23:10:50，控制台错误 0 / JS 异常 0 / 失败响应 0）：
   - 顶部导航进入「真实运动 3D 标注」（`active_nav=真实运动 3D 标注`），4 个真实用例加载，WebGL 画布（`canvas.webgl=true`）与重建点云/3D 标注可见；
-  - API 与静态资源：`/api/motion/cases` 4 例均为 `is_real_footage=true, synthetic=false`、带许可、带 3D；4 例的 `video.mp4`、`cloud.ply`、`case.json`、证据图均 200；不存在用例 404；
+  - API 与静态资源：`/api/motion/cases` 4 例均为 `is_real_footage=true, synthetic=false`、带许可、带 3D；4 例的 `video.mp4`、`cloud.ply`、`cloud_kf00/01/02.ply`、`case.json`、证据图均 200；每例记录输入签名；不存在用例 404；
+  - **点云随输入关键帧联动**：齿轮默认显示 KF1 点云（`cloudKf=0`）；时间轴到 KF2 时间（10.01 s）后自动切换为 `cloud_kf01.ply`（`cloudKf=1`，`cloudMode=auto`）；手动点 KF3 切换为 `cloud_kf02.ply`（`cloudMode=manual`）；切回「随视频」+ 0.5 s 回到 KF1；
   - 齿轮默认判定 `正常`（0 事件，实测 −0.452 rpm、−56.1°、3 个关键帧标记、8 张证据图加载）；目标转速改为 1.2 后出现 1 段「反转」异常事件（0.13→20.65 s，中位 −0.452 rpm）并高亮时间轴；点击事件视频跳转到 0.125 s 且实时状态显示「反转」；恢复默认参数后回到 `正常`；播放按钮 1.4 s 后 `currentTime=1.54 s`；
   - 物体用例：车床（14 段事件）、传送带（4 段）、贴片机（14 段）均加载重建点云、监测区 3D 包围盒、目标 3D 点簇/轨迹与事件列表；车床用例点击事件（峰值 1.88 s）视频跳转到 1.877 s；证据图可放大并关闭；取消「仅在区内判定」后事件 14→18 段；最小面积调到 5000 px² 后事件 14→6 段；恢复默认参数回到 14 段；
-  - 截图：`data/verification/motion/01_motion_gear_case.png`、`02_motion_gear_deviation_alarm.png`、`03_motion_object_case.png`、`04_motion_evidence_modal.png`、`05_motion_object_last_case.png`。
+  - 截图：`data/verification/motion/01_motion_gear_case.png`、`02a_motion_cloud_kf2.png`（视频时间到 KF2 后自动切换为 KF2 点云）、`02_motion_gear_deviation_alarm.png`、`03_motion_object_case.png`、`04_motion_evidence_modal.png`、`05_motion_object_last_case.png`。
 
 ## 7. 已知限制与待实测
 
@@ -113,7 +116,8 @@
 3. **视频时间轴测量**：角速度与事件时刻基于素材时间轴；若素材为慢动作/高速摄影，数值不代表真实设备转速/真实时间。
 4. **相机运动补偿的边界**：RANSAC 相似变换只能补偿整体平移/旋转/缩放，不能补偿明显视差或前景大面积运动；当画面大部分都在运动时残差检测会退化为整帧运动区域（已过滤 >45% 画面面积的整帧连通域）。
 5. **检测与跟踪为经典光流+连通域+最近质心**：物体运动检测对慢速、低对比、遮挡与反光敏感；跟踪 ID 在目标快速移动或短暂遮挡时会断开，默认参数下事件段数偏多（齿轮用例为真实稳定转动，未触发异常；物体用例的段数/起止时间按默认阈值输出）。
-6. **尚未接入的能力**：多目标类别识别（人/手/包裹/作业头）、齿轮齿数/键相标记法转速精测、绝对尺度标定、实时视频流推理、GPU 加速（本机 PyTorch CUDA 受 Windows Smart App Control 阻止，当前为 CPU 推理）。
+6. **点云与输入的关系**：点云由输入视频的关键帧经 VGGT 推理得到，**只在关键帧处更新**（每例 3 个关键帧对应 3 份 `cloud_kfNN.ply`，默认随视频时间在关键帧间切换），不是逐帧实时重建；规则判定参数（目标转速、最小面积等）只影响判定与 3D 标注事件，不改变 VGGT 点云。修改视频/关键帧后会因输入签名变化自动重跑 VGGT（CPU 约 50–60 s/例）。
+7. **尚未接入的能力**：逐帧稠密 VGGT 重建、多目标类别识别（人/手/包裹/作业头）、齿轮齿数/键相标记法转速精测、绝对尺度标定、实时视频流推理、GPU 加速（本机 PyTorch CUDA 受 Windows Smart App Control 阻止，当前为 CPU 推理）。
 
 ## 8. 复现命令与文件清单
 
@@ -139,7 +143,7 @@ Set-Location frontend; npm.cmd run build; Set-Location ..
 | `scripts/prepare_motion_demo_data.py` | 真实数据流水线：关键帧、VGGT、光流运动测量、3D 标注几何、证据图、`case.json`、`registry.json` |
 | `backend/app/motion_demo.py` | 用例加载与校验、齿轮/物体判定规则实时重算（`evaluate`） |
 | `backend/app/main.py` | `/api/motion/cases`、`/api/motion/cases/{id}`、`POST .../evaluate`、`.../video`；静态白名单新增 `data/motion` |
-| `backend/tests/test_motion.py` | 11 项运动演示后端测试 |
+| `backend/tests/test_motion.py` | 12 项运动演示后端测试 |
 | `frontend/src/motion.tsx` | 「真实运动 3D 标注」工作区：Three.js 点云与 3D 标注、视频同步、参数实时判定、事件/证据交互 |
 | `frontend/src/App.tsx` | 顶部导航新增入口与 `motion` 模式（支持 `?mode=motion`） |
 | `frontend/src/styles.css` | `.motion-*` 样式 |

@@ -31,7 +31,7 @@ Set-Location '<仓库根>\3D巡检'; .\scripts\run_cached.ps1
 .\.venv\Scripts\python.exe scripts\fetch_motion_demo_data.py
 .\.venv\Scripts\python.exe scripts\prepare_motion_demo_data.py
 .\.venv\Scripts\python.exe scripts\verify_motion_demo.py
-# 后端测试（94 项）/ 浏览器端到端验收（合成对照，非现场）
+# 后端测试（95 项）/ 浏览器端到端验收（合成对照，非现场）
 .\.venv\Scripts\python.exe -m unittest discover -s backend\tests -t .
 .\.venv\Scripts\python.exe scripts\verify_occupancy_demo.py
 ```

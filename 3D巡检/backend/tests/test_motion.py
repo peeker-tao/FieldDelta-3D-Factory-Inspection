@@ -46,7 +46,15 @@ def _gear_case() -> dict:
             "samples": samples,
             "summary": {"rpm_median": -0.45, "direction": "逆时针（画面）", "total_rotation_deg": -30.0},
         },
-        "reconstruction": {"cloud_url": "/data/motion/cases/gear-test/cloud.ply"},
+        "reconstruction": {
+            "cloud_url": "/data/motion/cases/gear-test/cloud.ply",
+            "cloud_keyframes": [
+                {"index": 0, "t_s": 0.0, "url": "/data/motion/cases/gear-test/cloud_kf00.ply", "points": 100},
+                {"index": 1, "t_s": 2.0, "url": "/data/motion/cases/gear-test/cloud_kf01.ply", "points": 110},
+            ],
+            "default_cloud_keyframe": 0,
+            "input_signature": "abc123",
+        },
         "video": {"path": "data/motion/cases/gear-test/video.mp4", "url": "/data/motion/cases/gear-test/video.mp4"},
         "declarations": ["真实公开视频素材"],
         "evidence": [],
@@ -205,6 +213,14 @@ class MotionDemoTestCase(unittest.TestCase):
         self.assertIn("evaluation", detail)
         self.assertIn("相对尺度", detail["declarations_note"])
         self.assertEqual(detail["case_json_url"], "/data/motion/cases/gear-test/case.json")
+
+    def test_public_detail_exposes_per_keyframe_clouds(self) -> None:
+        detail = md.public_case_detail("gear-test")
+        rec = detail["reconstruction"]
+        self.assertEqual(len(rec["cloud_keyframes"]), 2)
+        self.assertEqual(rec["cloud_keyframes"][1]["url"], "/data/motion/cases/gear-test/cloud_kf01.ply")
+        self.assertEqual(rec["default_cloud_keyframe"], 0)
+        self.assertEqual(rec["input_signature"], "abc123")
 
     def test_case_video_path_resolves_inside_motion_dir(self) -> None:
         case = md.load_case("gear-test")
