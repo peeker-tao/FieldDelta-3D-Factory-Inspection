@@ -30,6 +30,7 @@ import argparse
 import hashlib
 import json
 import math
+import re
 import shutil
 import subprocess
 import sys
@@ -47,7 +48,11 @@ SOURCE_DIR = MOTION_DIR / "source"
 CASES_DIR = MOTION_DIR / "cases"
 VGGT_PYTHON = ROOT / ".venv-vggt" / "Scripts" / "python.exe"
 WORKER = ROOT / "scripts" / "motion_vggt_worker.py"
-PIPELINE_VERSION = "motion-vggt-v3-dynamic-clouds-5kf"
+PIPELINE_VERSION = "motion-vggt-v4-dense-dynamic-clouds"
+# VGGT cache signature version tracks VGGT inputs only (video/keyframes/worker args),
+# so downstream analysis/cloud improvements reuse the expensive reconstruction.
+VGGT_CACHE_VERSION = "motion-vggt-v3-dynamic-clouds-5kf"
+MAX_DYN_POINTS_PER_SAMPLE = 2600
 
 
 # ---------------------------------------------------------------------------
@@ -291,7 +296,7 @@ def vggt_input_signature(
 ) -> str:
     """Fingerprint of everything that shapes the VGGT output (input -> output link)."""
     payload = {
-        "pipeline": PIPELINE_VERSION,
+        "pipeline": VGGT_CACHE_VERSION,
         "video_sha256": _sha256_file(video_path),
         "keyframe_frames": [kf["frame_index"] for kf in keyframes],
         "keyframe_times_s": [kf["t_s"] for kf in keyframes],
@@ -478,6 +483,51 @@ def nearest_keyframe(keyframes: list[dict], t_s: float) -> dict:
     return min(keyframes, key=lambda k: abs(k["t_s"] - t_s))
 
 
+def calibrate_metric(
+    case: dict, keyframes: list[dict], cache: dict
+) -> dict:
+    """Optional metric calibration: known length between two pixels on a keyframe."""
+    ref = case.get("metric_reference")
+    if not isinstance(ref, dict):
+        return {"available": False, "note": "未提供外部已知长度，保持 VGGT 相对尺度"}
+    try:
+        p1 = [float(x) for x in ref["p1_px"]]
+        p2 = [float(x) for x in ref["p2_px"]]
+        distance_m = float(ref["distance_m"])
+    except (KeyError, TypeError, ValueError):
+        return {"available": False, "note": "标定参考格式不正确（需 p1_px/p2_px/distance_m）"}
+    if not (np.isfinite(distance_m) and distance_m > 0):
+        return {"available": False, "note": "标定长度必须为正数"}
+    kf_ref = ref.get("keyframe_index")
+    kf = next(
+        (k for k in keyframes if kf_ref is not None and int(k["index"]) == int(kf_ref)),
+        keyframes[0],
+    )
+    depth1, conf1 = lookup_depth(cache, kf, p1[0], p1[1])
+    depth2, conf2 = lookup_depth(cache, kf, p2[0], p2[1])
+    world1 = unproject_world(depth1, p1[0], p1[1], kf)
+    world2 = unproject_world(depth2, p2[0], p2[1], kf)
+    if world1 is None or world2 is None:
+        return {"available": False, "note": "参考点深度无效，无法标定"}
+    units = float(np.linalg.norm(world1 - world2))
+    if not (np.isfinite(units) and units > 1e-6):
+        return {"available": False, "note": "参考点三维距离过小，无法标定"}
+    meters_per_unit = distance_m / units
+    return {
+        "available": True,
+        "meters_per_unit": round(meters_per_unit, 6),
+        "distance_m": round(distance_m, 4),
+        "distance_relative_units": round(units, 5),
+        "reference_keyframe_index": int(kf["index"]),
+        "reference_keyframe_t_s": float(kf["t_s"]),
+        "p1_px": p1,
+        "p2_px": p2,
+        "depth_conf": [round(float(conf1), 3), round(float(conf2), 3)],
+        "method": "已知长度参考：同一关键帧两个像素的 VGGT 深度反投影三维距离 ↔ 实际米制长度",
+        "note": "标定后可将 VGGT 相对尺度换算为米；精度受 VGGT 深度噪声与参考点选取影响，建议现场用已知尺寸标尺校验",
+    }
+
+
 def read_ply_ascii(
     path: Path, max_points: int = 400_000
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -578,6 +628,14 @@ def unproject_world_batch(
     R = E[:, :3]
     t = E[:, 3]
     return (cam - t) @ R
+
+
+def unproject_plane_batch(
+    u: np.ndarray, v: np.ndarray, depth: float, kf: dict
+) -> np.ndarray:
+    """Lift 2D pixels onto a plane of constant camera depth (dense coherent object card)."""
+    d = np.full(len(u), float(depth), dtype=np.float64)
+    return unproject_world_batch(d, u, v, kf)
 
 
 def build_gear_component(
@@ -913,8 +971,11 @@ def analyze_objects(
     tracks: dict[int, dict] = {}
     next_track_id = 1
     dyn_chunks: list[np.ndarray] = []
+    dyn_cols_chunks: list[np.ndarray] = []
     dyn_samples: list[dict] = []
     dyn_offset = 0
+    # per-track object depth anchor (keyframe index, camera depth) recorded when the sample aligns with the keyframe
+    track_depth_anchor: dict[int, tuple[int, float]] = {}
     idx = 0
     while idx + step_frames < n:
         frame = read_frame(cap, idx)
@@ -1009,39 +1070,10 @@ def analyze_objects(
         kf = nearest_keyframe(keyframes, t_s)
         objects = []
         sample_dyn_pts: list[np.ndarray] = []
-        share = max(160, 1100 // max(len(comps), 1))
+        sample_dyn_cols: list[np.ndarray] = []
+        share = max(320, MAX_DYN_POINTS_PER_SAMPLE // max(len(comps), 1))
         for comp in comps:
             cx_p, cy_p = comp["centroid_px"]
-            # lift component pixels to 3D using nearest keyframe depth
-            region = labels == comp["mask_index"]
-            ys, xs = np.where(region)
-            if len(xs):
-                stride = max(1, len(xs) // share)
-                xs_s, ys_s = xs[::stride], ys[::stride]
-            else:
-                xs_s, ys_s = np.array([int(cx_p)]), np.array([int(cy_p)])
-            pts3d = []
-            for u, v in zip(xs_s, ys_s):
-                depth, conf = lookup_depth(cache, kf, float(u), float(v))
-                if depth <= 0 or conf < 0.3:
-                    continue
-                p = unproject_world(depth, float(u), float(v), kf)
-                if p is not None:
-                    pts3d.append(p)
-            if pts3d:
-                arr = np.stack(pts3d)
-                sample_dyn_pts.append(arr)
-                centroid3d = np.median(arr, axis=0)
-                bmin = np.percentile(arr, 5, axis=0)
-                bmax = np.percentile(arr, 95, axis=0)
-                stride_pts = max(1, len(arr) // 36)
-                pts_vis = arr[::stride_pts][:36]
-            else:
-                centroid3d = np.array([np.nan, np.nan, np.nan])
-                bmin = np.array([np.nan] * 3)
-                bmax = np.array([np.nan] * 3)
-                pts_vis = np.zeros((0, 3))
-            depth_mean = float(np.nanmedian([lookup_depth(cache, kf, cx_p, cy_p)[0]]))
             in_zone = (zx0 <= cx_p <= zx1) and (zy0 <= cy_p <= zy1)
             # tracking by nearest centroid
             best_id = None
@@ -1065,6 +1097,59 @@ def analyze_objects(
             tracks[best_id]["last_t"] = t_s
             tracks[best_id]["last_px"] = (cx_p, cy_p)
             tracks[best_id]["samples"].append(t_s)
+            # dense region pixels of the moving component (whole silhouette, evenly sampled)
+            region = labels == comp["mask_index"]
+            ys, xs = np.where(region)
+            if len(xs) == 0:
+                xs, ys = np.array([int(round(cx_p))]), np.array([int(round(cy_p))])
+            if len(xs) > share:
+                pick = np.linspace(0, len(xs) - 1, share).astype(np.int64)
+                xs_s, ys_s = xs[pick], ys[pick]
+            else:
+                xs_s, ys_s = xs, ys
+            # object depth plane: use the keyframe depth where the component silhouette aligns
+            # with the keyframe, then propagate that camera depth to the whole track interval.
+            d_kf, c_kf = _lookup_depth_batch(
+                cache, kf, xs_s.astype(np.float64), ys_s.astype(np.float64)
+            )
+            ok_d = np.isfinite(d_kf) & (d_kf > 0) & np.isfinite(c_kf) & (c_kf >= 0.3)
+            d_kf_med = float(np.median(d_kf[ok_d])) if ok_d.any() else None
+            anchor = track_depth_anchor.get(best_id)
+            if abs(t_s - float(kf["t_s"])) <= 0.35 and d_kf_med is not None:
+                track_depth_anchor[best_id] = (int(kf["index"]), d_kf_med)
+                anchor = track_depth_anchor[best_id]
+            if anchor is not None and anchor[0] == int(kf["index"]):
+                depth_plane = float(anchor[1])
+            elif d_kf_med is not None:
+                depth_plane = float(d_kf_med)
+            elif anchor is not None:
+                depth_plane = float(anchor[1])
+            else:
+                depth_plane = None
+            if depth_plane is None or not np.isfinite(depth_plane) or depth_plane <= 0:
+                arr = np.zeros((0, 3), dtype=np.float64)
+                cols = np.zeros((0, 3), dtype=np.uint8)
+            else:
+                arr = unproject_plane_batch(
+                    xs_s.astype(np.float64), ys_s.astype(np.float64), depth_plane, kf
+                )
+                cols = frame[ys_s, xs_s][:, ::-1]
+                finite = np.isfinite(arr).all(axis=1)
+                arr, cols = arr[finite], cols[finite]
+            if len(arr):
+                sample_dyn_pts.append(arr.astype(np.float32))
+                sample_dyn_cols.append(cols.astype(np.uint8))
+                centroid3d = np.median(arr, axis=0)
+                bmin = np.percentile(arr, 5, axis=0)
+                bmax = np.percentile(arr, 95, axis=0)
+                stride_pts = max(1, len(arr) // 36)
+                pts_vis = arr[::stride_pts][:36]
+            else:
+                centroid3d = np.array([np.nan, np.nan, np.nan])
+                bmin = np.array([np.nan] * 3)
+                bmax = np.array([np.nan] * 3)
+                pts_vis = np.zeros((0, 3))
+            depth_mean = depth_plane if depth_plane is not None else float("nan")
             obj = {
                 "track_id": best_id,
                 "bbox_px": comp["bbox_px"],
@@ -1102,16 +1187,21 @@ def analyze_objects(
             }
         )
         if sample_dyn_pts:
-            arr_dyn = np.concatenate(sample_dyn_pts)
-            if len(arr_dyn) > 1100:
-                sel = np.linspace(0, len(arr_dyn) - 1, 1100).astype(np.int64)
-                arr_dyn = arr_dyn[sel]
-            dyn_chunks.append(arr_dyn.astype(np.float32))
+            arr_dyn = np.concatenate(sample_dyn_pts).astype(np.float32)
+            cols_dyn = np.concatenate(sample_dyn_cols).astype(np.uint8)
+            if len(arr_dyn) > MAX_DYN_POINTS_PER_SAMPLE:
+                sel = np.linspace(
+                    0, len(arr_dyn) - 1, MAX_DYN_POINTS_PER_SAMPLE
+                ).astype(np.int64)
+                arr_dyn, cols_dyn = arr_dyn[sel], cols_dyn[sel]
+            dyn_chunks.append(arr_dyn)
+            dyn_cols_chunks.append(cols_dyn)
             dyn_samples.append(
                 {
                     "t": round(t_s, 3),
                     "offset": int(dyn_offset),
                     "count": int(len(arr_dyn)),
+                    "components": len(comps),
                     "centroid": [
                         round(float(x), 5) for x in np.median(arr_dyn, axis=0)
                     ],
@@ -1131,13 +1221,18 @@ def analyze_objects(
         buffer = np.concatenate(dyn_chunks).astype("<f4")
         buf_path = case_dir / "dynamic.bin"
         buffer.tofile(buf_path)
+        rgb_buffer = np.concatenate(dyn_cols_chunks).astype(np.uint8)
+        rgb_path = case_dir / "dynamic_rgb.bin"
+        rgb_buffer.tofile(rgb_path)
         dynamic = {
             "available": True,
             "buffer_url": f"/data/motion/cases/{case['id']}/{buf_path.name}",
+            "colors_url": f"/data/motion/cases/{case['id']}/{rgb_path.name}",
+            "color_format": "rgb24",
             "total_points": int(len(buffer)),
-            "max_points_per_sample": 1100,
+            "max_points_per_sample": MAX_DYN_POINTS_PER_SAMPLE,
             "samples": dyn_samples,
-            "note": "每个采样时刻的移动目标 3D 点云（运动掩膜像素经最近 VGGT 关键帧深度反投影，同一 VGGT 世界坐标）；随视频时间切换、旧时刻作参考位置；VGGT 相对尺度",
+            "note": "每个采样时刻移动组件的密集 3D 区域点云（当前帧运动掩膜整块像素，按最近 VGGT 关键帧上的对象深度平面反投影到同一世界坐标，RGB 为当前帧真实颜色）；随视频时间替换显示内容（不保留旧位置）；VGGT 相对尺度",
         }
     # zone 3D bounding box from reconstructed points within the image zone rect
     zone_3d = fit_zone_3d(zone, case, keyframes, cache)
@@ -1483,12 +1578,14 @@ def build_case(case: dict, sources: dict, reuse_vggt: bool = True) -> dict:
     case_id = case["id"]
     case_dir = CASES_DIR / case_id
     case_dir.mkdir(parents=True, exist_ok=True)
-    src = sources.get(case["source_key"])
+    src = case.get("_source") or sources.get(case["source_key"])
     if not src:
         raise SystemExit(
             f"缺少来源记录：{case['source_key']}（先运行 scripts/fetch_motion_demo_data.py）"
         )
-    src_video = ROOT / src["local_file"]
+    src_video = Path(str(src["local_file"]))
+    if not src_video.is_absolute():
+        src_video = ROOT / src_video
     if not src_video.is_file():
         raise SystemExit(f"缺少真实视频：{src_video}")
     video_dst = case_dir / "video.mp4"
@@ -1519,6 +1616,7 @@ def build_case(case: dict, sources: dict, reuse_vggt: bool = True) -> dict:
     vggt_meta = recons["vggt_meta"]
 
     cache = load_vggt_cache(case_dir)
+    metric_calibration = calibrate_metric(case, keyframes, cache)
     cloud_pts, _ = read_ply_ascii(case_dir / "cloud.ply")
     cmin = np.percentile(cloud_pts, 2, axis=0)
     cmax = np.percentile(cloud_pts, 98, axis=0)
@@ -1574,8 +1672,13 @@ def build_case(case: dict, sources: dict, reuse_vggt: bool = True) -> dict:
         "default_cloud_keyframe": 0,
         "input_signature": vggt_meta.get("input_signature"),
         "pipeline_version": PIPELINE_VERSION,
-        "scale_status": "相对尺度（VGGT 未标定）",
-        "coordinate_system": "VGGT 场景坐标（相对尺度；相机位姿与深度由 VGGT 估计）",
+        "scale_status": (
+            f"已标定（1 相对单位 = {metric_calibration['meters_per_unit']:.5f} m）"
+            if metric_calibration.get("available")
+            else "相对尺度（VGGT 未标定）"
+        ),
+        "metric_calibration": metric_calibration,
+        "coordinate_system": "VGGT 场景坐标（相机位姿与深度由 VGGT 估计；已提供已知长度参考时可换算米制）",
         "cloud_frames": vggt_meta.get("cloud_frames", [0]),
         "scene_bounds": scene_bounds,
         "keyframes_meta": [
@@ -1590,7 +1693,7 @@ def build_case(case: dict, sources: dict, reuse_vggt: bool = True) -> dict:
             }
             for kf in keyframes
         ],
-        "note": "真实视频 5 个关键帧经官方 VGGT-1B 推理得到深度/相机位姿；每关键帧各自反投影为彩色点云（cloud_kfNN.ply，同一 VGGT 世界坐标）；cloud_scene.ply 为多关键帧合并场景点云（剔除运动组件区域）；齿轮用例另导出齿轮组件点云 cloud_gear.ply 随实测转角转动；物体用例另导出每采样移动目标 3D 点云缓冲 dynamic.bin（运动掩膜像素 + 最近关键帧深度反投影）；修改输入（视频/关键帧时间）会改变输入签名并自动重跑 VGGT；坐标为相对尺度。",
+        "note": "真实视频关键帧经官方 VGGT-1B 推理得到深度/相机位姿；每关键帧各自反投影为彩色点云（cloud_kfNN.ply，同一 VGGT 世界坐标）；cloud_scene.ply 为多关键帧合并场景点云（剔除运动组件区域，无旧位置残留）；齿轮用例另导出齿轮组件点云 cloud_gear.ply 随实测转角转动；物体用例另导出每采样移动组件密集区域点云 dynamic.bin + dynamic_rgb.bin（当前帧运动掩膜整块像素 × 对象深度平面反投影，真实颜色）；修改输入（视频/关键帧时间）会改变输入签名并自动重跑 VGGT；未标定时为相对尺度。",
     }
 
     if case["kind"] == "gear_rotation":
@@ -1618,7 +1721,7 @@ def build_case(case: dict, sources: dict, reuse_vggt: bool = True) -> dict:
             "available": bool(gear_cloud.get("available")),
             "points": int(gear_cloud.get("points") or 0),
             "reference_t_s": gear_cloud.get("reference_t_s"),
-            "note": "齿轮组件点云随视频时间按实测光流转角绕拟合齿轮轴转动；青色为参考位置（重建时刻），橙红为当前时刻；VGGT 相对尺度",
+            "note": "齿轮组件点云随视频时间按实测光流转角绕拟合齿轮轴转动；场景点云已剔除齿轮圆盘区域，只显示当前姿态的齿轮组件；VGGT 相对尺度",
         }
         analysis["gear_cloud"] = {
             k: gear_cloud.get(k) for k in ("available", "points", "reference_t_s")
@@ -1632,14 +1735,15 @@ def build_case(case: dict, sources: dict, reuse_vggt: bool = True) -> dict:
 
         def exclude_objects(kf: dict, world: np.ndarray, uv: np.ndarray) -> np.ndarray:
             t_k = float(kf["t_s"])
-            nearest = (
-                min(samples, key=lambda s: abs(float(s["t"]) - t_k))
-                if samples
-                else None
-            )
+            # exclude every moving-component box seen around this keyframe (avoids leftover
+            # object ghosts in the merged scene cloud when the object has moved on).
+            near = [
+                s for s in samples if abs(float(s.get("t") or 0.0) - t_k) <= 0.6
+            ]
             boxes = [
                 o.get("bbox_px")
-                for o in (nearest or {}).get("objects", [])
+                for s in near
+                for o in (s.get("objects") or [])
                 if o.get("bbox_px")
             ]
             if not boxes:
@@ -1649,7 +1753,7 @@ def build_case(case: dict, sources: dict, reuse_vggt: bool = True) -> dict:
             v = uv[:, 1]
             for box in boxes:
                 x0, y0, x1, y1 = [float(x) for x in box]
-                pad = 10.0
+                pad = 14.0
                 mask |= (
                     (u >= x0 - pad)
                     & (u <= x1 + pad)
@@ -1672,18 +1776,18 @@ def build_case(case: dict, sources: dict, reuse_vggt: bool = True) -> dict:
         "title": case["title"],
         "subtitle": case["subtitle"],
         "source": {
-            "provider": src["provider"],
-            "title": src["title"],
-            "author": src["author"],
-            "license": src["license"],
-            "license_url": src["license_url"],
-            "page_url": src["page_url"],
-            "url": src["url"],
-            "notes": src["notes"],
+            "provider": src.get("provider") or "用户提供",
+            "title": src.get("title") or case["title"],
+            "author": src.get("author") or "用户",
+            "license": src.get("license") or "用户提供素材（自行确认授权）",
+            "license_url": src.get("license_url") or "",
+            "page_url": src.get("page_url") or "",
+            "url": src.get("url") or "",
+            "notes": src.get("notes") or "",
             "is_real_footage": True,
             "synthetic": False,
             "sha256": src.get("sha256"),
-            "attribution": f"“{src['title']}” by {src['author']} / {src['provider']} ({src['license']})",
+            "attribution": f"“{src.get('title') or case['title']}” by {src.get('author') or '用户'} / {src.get('provider') or '用户提供'} ({src.get('license') or '用户提供素材'})",
         },
         "video": {
             "path": f"data/motion/cases/{case_id}/video.mp4",
@@ -1697,10 +1801,14 @@ def build_case(case: dict, sources: dict, reuse_vggt: bool = True) -> dict:
         "analysis": analysis,
         "reconstruction": reconstruction,
         "declarations": [
-            "本演示使用真实公开拍摄素材（非程序化合成），视频来源/作者/许可见 source 字段",
+            "本演示使用真实拍摄素材（非程序化合成），视频来源/作者/许可见 source 字段",
             "运动量为视频时间轴上的真实测量；若素材为慢动作拍摄，转速仅代表视频时间轴，非设备额定转速",
-            "三维几何由 VGGT-1B 估计，尺度未通过外部标定（相对单位），不代表米制精度",
-            "异常规则（转速偏差/停转/反转；移动目标进入区域）用于演示工业巡检判定逻辑，未在真实工厂开展精度验收",
+            (
+                f"三维几何由 VGGT-1B 估计，已用已知长度参考标定为米制换算（1 相对单位 = {metric_calibration['meters_per_unit']:.5f} m）；精度受深度噪声与参考点影响，仍需现场校验"
+                if metric_calibration.get("available")
+                else "三维几何由 VGGT-1B 估计，尺度未通过外部标定（相对单位），不代表米制精度"
+            ),
+            "异常规则（转速偏差/停转/反转；移动目标进入区域）用于巡检判定逻辑，未在真实工厂开展精度验收",
         ],
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
@@ -1713,21 +1821,186 @@ def build_case(case: dict, sources: dict, reuse_vggt: bool = True) -> dict:
     return payload
 
 
+def _parse_float_list(text: str) -> list[float]:
+    return [float(x) for x in str(text).split(",") if x.strip() != ""]
+
+
+def case_from_cli(args) -> tuple[dict, dict]:
+    """Build a case config + source record from a user-supplied video (engineering workflow)."""
+    video = Path(args.video).expanduser().resolve()
+    if not video.is_file():
+        raise SystemExit(f"视频不存在：{video}")
+    info = probe_video(video)
+    raw_id = args.id or f"custom-{hashlib.sha256(str(video).encode('utf-8')).hexdigest()[:8]}"
+    case_id = re.sub(r"[^A-Za-z0-9_.-]", "-", raw_id).strip("-") or "custom-case"
+    dur = max(float(info["duration_s"]), 0.5)
+    if args.keyframes:
+        keyframe_times = _parse_float_list(args.keyframes)
+    else:
+        keyframe_times = [
+            round(min(max(x, 0.0), dur - 0.05), 3)
+            for x in np.linspace(dur * 0.05, dur * 0.95, 5)
+        ]
+    if len(keyframe_times) < 2:
+        raise SystemExit("需要至少 2 个关键帧时间（--keyframes t1,t2,...）")
+    metric_reference = None
+    if args.metric_length:
+        vals = _parse_float_list(args.metric_length)
+        if len(vals) != 6:
+            raise SystemExit(
+                "--metric-length 格式：keyframe_index,u1,v1,u2,v2,length_m（同一关键帧两个像素点 + 实际长度米）"
+            )
+        metric_reference = {
+            "keyframe_index": int(vals[0]),
+            "p1_px": [vals[1], vals[2]],
+            "p2_px": [vals[3], vals[4]],
+            "distance_m": vals[5],
+        }
+    if args.kind == "gear":
+        if not args.roi:
+            raise SystemExit("齿轮用例需 --roi cx,cy,radius_px（齿轮区域像素坐标）")
+        cx, cy, radius = _parse_float_list(args.roi)[:3]
+        case = {
+            "id": case_id,
+            "kind": "gear_rotation",
+            "title": args.title or f"用户视频齿轮转动 · 三维重建运动标注（{case_id}）",
+            "subtitle": args.subtitle or f"用户提供视频 {video.name}（{info['width']}x{info['height']} @ {info['fps']} fps）",
+            "source_key": "user_video",
+            "roi": {
+                "center_px": [cx, cy],
+                "radius_px": radius,
+                "name": args.roi_name or "齿轮工作区",
+            },
+            "keyframe_times_s": keyframe_times,
+            "sample_step_s": float(args.step),
+            "flow_scale": 0.5,
+            "metric_reference": metric_reference,
+            "defaults": {
+                "target_rpm": float(args.target_rpm if args.target_rpm is not None else 0.0),
+                "target_source": "用户指定目标转速",
+                "deviation_ratio": 0.25,
+                "stop_rpm_eps": 0.05,
+                "deviation_duration_s": 1.0,
+                "stop_duration_s": 1.5,
+            },
+        }
+    else:
+        if not args.zone:
+            raise SystemExit("物体用例需 --zone x0,y0,x1,y1（监测区像素矩形）")
+        zx0, zy0, zx1, zy1 = _parse_float_list(args.zone)[:4]
+        zone_name = args.zone_name or "监测区"
+        case = {
+            "id": case_id,
+            "kind": "object_movement",
+            "title": args.title or f"用户视频移动目标 · 三维重建运动标注（{case_id}）",
+            "subtitle": args.subtitle or f"用户提供视频 {video.name}（{info['width']}x{info['height']} @ {info['fps']} fps）",
+            "source_key": "user_video",
+            "zone": {
+                "name": zone_name,
+                "rect_px": [zx0, zy0, zx1, zy1],
+                "note": "用户指定监测区（原视频像素矩形），3D 区域由 VGGT 点云在该矩形内反投影得到",
+            },
+            "keyframe_times_s": keyframe_times,
+            "sample_step_s": float(args.step),
+            "flow_scale": 0.5,
+            "metric_reference": metric_reference,
+            "defaults": {
+                "min_area_px": float(args.min_area),
+                "flow_threshold_px": float(args.flow_threshold),
+                "zone_mode": "centroid_in_zone",
+                "min_duration_s": 0.4,
+                "gap_tolerance_s": 1.0,
+                "event_label": args.event_label or f"移动目标进入{zone_name}",
+            },
+        }
+    source = {
+        "title": video.name,
+        "author": args.author or "用户",
+        "provider": "用户提供",
+        "license": args.license or "用户提供素材（自行确认授权）",
+        "license_url": "",
+        "page_url": "",
+        "url": "",
+        "notes": f"通过 prepare_motion_demo_data.py --video 接入：{video}",
+        "local_file": str(video),
+    }
+    case["_source"] = source
+    return case, source
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="生成真实数据 3D 运动标注演示资产")
-    parser.add_argument("--only", default="", help="仅处理指定 case id（逗号分隔）")
+    parser = argparse.ArgumentParser(
+        description="生成真实数据 3D 运动标注资产（内置真实素材用例 / 接入任意用户视频）"
+    )
+    parser.add_argument("--only", default="", help="仅处理指定内置 case id（逗号分隔）")
     parser.add_argument(
         "--no-reuse-vggt", action="store_true", help="强制重新运行 VGGT"
     )
+    # ---- engineering workflow: process an arbitrary user video ----
+    parser.add_argument("--video", default="", help="用户视频路径（接入工程现场视频）")
+    parser.add_argument("--kind", choices=["object", "gear"], default="object")
+    parser.add_argument("--id", default="", help="自定义用例 ID（字母/数字/._-）")
+    parser.add_argument("--title", default="")
+    parser.add_argument("--subtitle", default="")
+    parser.add_argument("--zone", default="", help="监测区像素矩形 x0,y0,x1,y1")
+    parser.add_argument("--zone-name", default="")
+    parser.add_argument("--roi", default="", help="齿轮 ROI：cx,cy,radius_px")
+    parser.add_argument("--roi-name", default="")
+    parser.add_argument("--keyframes", default="", help="关键帧时间（秒，逗号分隔；默认 5 帧均布）")
+    parser.add_argument("--step", type=float, default=0.25, help="采样步长（秒）")
+    parser.add_argument("--min-area", type=float, default=200.0, help="物体最小面积（px²）")
+    parser.add_argument("--flow-threshold", type=float, default=0.8, help="残差光流阈值（px/0.12s）")
+    parser.add_argument("--event-label", default="")
+    parser.add_argument("--target-rpm", type=float, default=None, help="齿轮目标转速（rpm）")
+    parser.add_argument(
+        "--metric-length",
+        default="",
+        help="米制标定：keyframe_index,u1,v1,u2,v2,length_m",
+    )
+    parser.add_argument("--author", default="")
+    parser.add_argument("--license", default="")
     args = parser.parse_args()
+    existing_registry = MOTION_DIR / "registry.json"
+    CASES_DIR.mkdir(parents=True, exist_ok=True)
+    if args.video:
+        case, _source = case_from_cli(args)
+        payload = build_case(case, {}, reuse_vggt=not args.no_reuse_vggt)
+        entry = _registry_entry(payload)
+        prev = (
+            _json_load(existing_registry).get("cases", [])
+            if existing_registry.is_file()
+            else []
+        )
+        by_id = {e["id"]: e for e in prev}
+        by_id[entry["id"]] = entry
+        order = [c["id"] for c in CASES] + [entry["id"]]
+        entries = []
+        for cid in order:
+            if cid in by_id and by_id[cid] not in entries:
+                entries.append(by_id[cid])
+        for cid, e in by_id.items():
+            if e not in entries:
+                entries.append(e)
+        registry = {
+            "schema": 1,
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "note": "3D 重建运动标注注册表；data/ 目录不随 Git 提交，可用 fetch/prepare 脚本重建或 --video 接入用户视频。",
+            "scale_status": "见各用例 scale_status（默认 VGGT 相对尺度，提供 --metric-length 后为米制换算）",
+            "cases": entries,
+        }
+        _json_dump(existing_registry, registry)
+        print(
+            f"完成（用户视频）：{entry['id']} -> {existing_registry.relative_to(ROOT)}（共 {len(entries)} 个用例）",
+            flush=True,
+        )
+        return 0
     sources_path = SOURCE_DIR / "sources.json"
     if not sources_path.is_file():
         raise SystemExit(
-            "缺少 data/motion/source/sources.json，请先运行 scripts/fetch_motion_demo_data.py"
+            "缺少 data/motion/source/sources.json，请先运行 scripts/fetch_motion_demo_data.py（或使用 --video 接入自己的视频）"
         )
     sources = _json_load(sources_path).get("sources", {})
     only = {x.strip() for x in args.only.split(",") if x.strip()}
-    CASES_DIR.mkdir(parents=True, exist_ok=True)
     entries = []
     for case in CASES:
         if only and case["id"] not in only:
@@ -1739,18 +2012,20 @@ def main() -> int:
             continue
         payload = build_case(case, sources, reuse_vggt=not args.no_reuse_vggt)
         entries.append(_registry_entry(payload))
-    existing_registry = MOTION_DIR / "registry.json"
     if existing_registry.is_file() and only:
         # merge entries by id with previous registry
         prev = _json_load(existing_registry).get("cases", [])
         by_id = {e["id"]: e for e in prev}
         for e in entries:
             by_id[e["id"]] = e
-        entries = [by_id[c["id"]] for c in CASES if c["id"] in by_id]
+        order = [c["id"] for c in CASES] + [
+            e["id"] for e in prev if e["id"] not in {c["id"] for c in CASES}
+        ]
+        entries = [by_id[i] for i in order if i in by_id]
     registry = {
         "schema": 1,
         "generated_at": datetime.now(timezone.utc).isoformat(),
-        "note": "真实公开视频素材的 3D 重建运动标注演示注册表；data/ 目录不随 Git 提交，可用 fetch/prepare 脚本重建。",
+        "note": "真实公开视频素材与用户视频的 3D 重建运动标注注册表；data/ 目录不随 Git 提交，可用 fetch/prepare 脚本重建。",
         "scale_status": "相对尺度（VGGT 未标定）",
         "cases": entries,
     }
@@ -1788,6 +2063,7 @@ def _registry_entry(payload: dict) -> dict:
         "height": payload["video"]["height"],
         "fps": payload["video"]["fps"],
         "scale_status": payload["reconstruction"]["scale_status"],
+        "metric_calibration": payload["reconstruction"].get("metric_calibration"),
         "reconstruction_engine": "VGGT-1B",
         "has_3d": True,
         "evidence": payload.get("evidence", []),

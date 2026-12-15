@@ -324,8 +324,11 @@ def main() -> int:
             if gear_cloud.get("url"):
                 gear_status = fetch_status(str(gear_cloud["url"]))
             dynamic_status = None
+            dynamic_colors_status = None
             if dynamic_info.get("available") and dynamic_info.get("buffer_url"):
                 dynamic_status = fetch_status(str(dynamic_info["buffer_url"]))
+                if dynamic_info.get("colors_url"):
+                    dynamic_colors_status = fetch_status(str(dynamic_info["colors_url"]))
             else:
                 gear_dyn_url = dynamic_info.get("cloud_url") or (
                     (detail.get("reconstruction") or {}).get("dynamic") or {}
@@ -353,8 +356,21 @@ def main() -> int:
                     "mode": dynamic_info.get("mode"),
                     "available": bool(dynamic_info.get("available")),
                     "status": dynamic_status[0] if dynamic_status else None,
+                    "colors_status": (
+                        dynamic_colors_status[0] if dynamic_colors_status else None
+                    ),
                     "points": dynamic_info.get("total_points"),
                     "samples": len(dynamic_info.get("samples") or []),
+                    "max_points_per_sample": dynamic_info.get(
+                        "max_points_per_sample"
+                    ),
+                    "max_sample_count": max(
+                        (
+                            int(s.get("count") or 0)
+                            for s in (dynamic_info.get("samples") or [])
+                        ),
+                        default=0,
+                    ),
                 },
                 "input_signature": (detail.get("reconstruction") or {}).get(
                     "input_signature"
@@ -398,6 +414,10 @@ def main() -> int:
                 raise RuntimeError(
                     f"变化点云不可访问：{cid} -> {assets[cid]['dynamic']}"
                 )
+            if assets[cid]["dynamic"]["colors_status"] not in (None, 200):
+                raise RuntimeError(
+                    f"变化点云颜色缓冲不可访问：{cid} -> {assets[cid]['dynamic']}"
+                )
             if case.get("kind") == "gear_rotation":
                 if not (
                     assets[cid]["scene_cloud"]["available"]
@@ -413,6 +433,12 @@ def main() -> int:
                     and assets[cid]["dynamic"]["points"]
                 ):
                     raise RuntimeError(f"目标移动用例缺少场景/变化点云：{cid}")
+                if assets[cid]["dynamic"]["max_sample_count"] < 1000:
+                    raise RuntimeError(
+                        f"变化点云每日采样点数过少（非区域级）：{cid} -> {assets[cid]['dynamic']}"
+                    )
+                if not assets[cid]["dynamic"]["colors_status"] == 200:
+                    raise RuntimeError(f"变化点云缺少真实颜色缓冲：{cid}")
         report["checks"]["assets"] = assets
         eval_probe = api_get("/api/motion/cases/gear-clock-30674")
         report["checks"]["gear_default_evaluation"] = eval_probe.get(
@@ -421,6 +447,26 @@ def main() -> int:
         missing_status = fetch_status("/api/motion/cases/not-exist")[0]
         report["checks"]["missing_case_status"] = missing_status
         assert missing_status == 404, "不存在的用例应返回 404"
+        # engineering report export (JSON + CSV events table)
+        report_json_status = fetch_status(
+            "/api/motion/cases/object-lathe-2244/report"
+        )[0]
+        report_csv_status = fetch_status(
+            "/api/motion/cases/object-lathe-2244/report?format=csv"
+        )[0]
+        report_gear_status = fetch_status(
+            "/api/motion/cases/gear-clock-30674/report"
+        )[0]
+        report["checks"]["report_export"] = {
+            "json_status": report_json_status,
+            "csv_status": report_csv_status,
+            "gear_json_status": report_gear_status,
+        }
+        assert (
+            report_json_status == 200
+            and report_csv_status == 200
+            and report_gear_status == 200
+        ), f"工程报告导出接口不可用：{report['checks']['report_export']}"
 
         # ---------------- enter motion mode from top nav ----------------
         vc.click_text(cdp, ".nav-item", "真实运动 3D 标注")
@@ -681,11 +727,18 @@ def main() -> int:
                     "b": {"time": dyn_b["video"]["currentTime"], "chip": dyn_b["changeChip"], "label": dyn_b["changeLabel"]},
                 }
                 assert dyn_b["changeChip"] and dyn_b["changeChip"].get("index") != dyn_a["changeChip"].get("index"), "移动组件变化点云应随视频时间切换采样"
-                assert int(dyn_b["changeChip"].get("points") or 0) > 0, "移动组件变化点云应包含非零点数"
+                assert int(dyn_b["changeChip"].get("points") or 0) >= 1000, "移动组件变化点云应为区域级密集点簇（非稀疏标点）"
+                assert "旧位置已移除" in str(dyn_b["changeChip"].get("text")), "变化点云说明应标注旧位置已移除"
                 assert (dyn_b["changeLabel"] or {}).get("mode") == "object", "应显示移动组件变化标注"
                 assert "变化点云" in str((dyn_b["changeLabel"] or {}).get("text")), "变化标注应说明当前移动组件点云"
+                assert "真实颜色" in str((dyn_b["changeLabel"] or {}).get("text")), "变化标注应说明真实颜色区域点云"
                 report["screenshots"].append(
-                    cdp.screenshot("03a_motion_object_dynamic.png")
+                    cdp.screenshot("03a_motion_object_dynamic_t6.png")
+                )
+                cdp.evaluate(f"(() => {{ const f = {seek_js}; return f(1.2); }})()")
+                time.sleep(0.6)
+                report["screenshots"].append(
+                    cdp.screenshot("03b_motion_object_dynamic_t1.png")
                 )
                 cdp.evaluate(f"(() => {{ const f = {seek_js}; return f(0.5); }})()")
                 time.sleep(0.4)

@@ -108,6 +108,7 @@ type DynamicSampleMeta = {
   t: number;
   offset: number;
   count: number;
+  components?: number;
   centroid?: Vec3;
   bbox_min?: Vec3;
   bbox_max?: Vec3;
@@ -117,11 +118,21 @@ type DynamicCloudInfo = {
   mode?: 'gear_rotation' | 'object_movement';
   available?: boolean;
   buffer_url?: string;
+  colors_url?: string;
+  color_format?: string;
   total_points?: number;
   max_points_per_sample?: number;
   samples?: DynamicSampleMeta[];
   points?: number;
   reference_t_s?: number;
+  note?: string;
+};
+
+type MetricCalibration = {
+  available?: boolean;
+  meters_per_unit?: number;
+  distance_m?: number;
+  method?: string;
   note?: string;
 };
 
@@ -206,6 +217,7 @@ type MotionCaseFile = {
     scene_cloud?: SceneCloudInfo | null;
     dynamic?: DynamicCloudInfo | null;
     zone_3d?: Zone3D | null;
+    metric_calibration?: MetricCalibration | null;
   };
 };
 
@@ -286,6 +298,7 @@ type MotionCaseDetail = {
     scene_cloud?: SceneCloudInfo | null;
     dynamic?: DynamicCloudInfo | null;
     zone_3d?: Zone3D | null;
+    metric_calibration?: MetricCalibration | null;
     note?: string;
   };
   evaluation: MotionEvaluation;
@@ -389,7 +402,6 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
   const objDynRef = useRef<{
     samples: DynamicSampleMeta[];
     curGeom: THREE.BufferGeometry | null;
-    oldGeom: THREE.BufferGeometry | null;
     lastIndex: number;
   } | null>(null);
   const changeBoxRef = useRef<THREE.LineSegments | null>(null);
@@ -451,7 +463,7 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
         gearDyn.rotator.rotation.z = THREE.MathUtils.degToRad(angle - gearDyn.refAngleDeg);
       }
       if (label) {
-        const text = `齿轮组件点云 ${(gearDyn?.count ?? 0).toLocaleString()} pts · 随实测转角 ${angle.toFixed(1)}°（VGGT 相对尺度）`;
+        const text = `齿轮组件点云 ${(gearDyn?.count ?? 0).toLocaleString()} pts · 随实测转角 ${angle.toFixed(1)}°（真实颜色）`;
         if (label.textContent !== text) label.textContent = text;
         label.dataset.mode = 'gear';
         label.dataset.angle = angle.toFixed(2);
@@ -463,14 +475,13 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
     const samples = data.samples as ObjectSample[];
     // Dynamic point cloud of the moving component at the current sample.
     const objDyn = objDynRef.current;
-    if (objDyn && objDyn.samples.length && objDyn.curGeom && objDyn.oldGeom) {
+    if (objDyn && objDyn.samples.length && objDyn.curGeom) {
       const metaIndex = nearestByTime(objDyn.samples, t).index;
       if (metaIndex >= 0 && metaIndex !== objDyn.lastIndex) {
         objDyn.lastIndex = metaIndex;
         const cur = objDyn.samples[metaIndex];
-        const prevMeta = objDyn.samples[Math.max(metaIndex - 1, 0)];
+        // Replace the whole moving-component region with the current sample (no stale old position).
         objDyn.curGeom.setDrawRange(cur.offset, cur.count);
-        objDyn.oldGeom.setDrawRange(prevMeta.offset, prevMeta.count);
         if (box) {
           if (cur.bbox_min && cur.bbox_max) {
             box.visible = showDynRef.current;
@@ -492,7 +503,7 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
       if (label) {
         const cur = objDyn.samples[Math.max(objDyn.lastIndex, 0)];
         if (cur) {
-          const text = `变化点云 ${cur.count} pts · 当前 t=${cur.t.toFixed(2)}s（橙红）/ 上一时刻旧位置（青色）`;
+          const text = `变化点云 ${cur.count} pts · 当前 t=${cur.t.toFixed(2)}s · 移动组件整体区域（真实颜色）`;
           if (label.textContent !== text) label.textContent = text;
           label.dataset.mode = 'object';
           label.dataset.index = String(objDyn.lastIndex);
@@ -792,6 +803,7 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
             return;
           }
           const posAttr = geometry.getAttribute('position') as THREE.BufferAttribute;
+          const colorAttr = geometry.getAttribute('color') as THREE.BufferAttribute | undefined;
           const c = new THREE.Vector3(...(gear3d.center as Vec3));
           const u = new THREE.Vector3(...(gear3d.u_axis as Vec3)).normalize();
           const v = new THREE.Vector3(...(gear3d.v_axis as Vec3)).normalize();
@@ -807,26 +819,20 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
           geometry.dispose();
           const localGeom = new THREE.BufferGeometry();
           localGeom.setAttribute('position', new THREE.BufferAttribute(local, 3));
+          if (colorAttr) {
+            localGeom.setAttribute('color', colorAttr.clone());
+          }
           const group = new THREE.Group();
           group.matrixAutoUpdate = false;
           group.matrix.copy(new THREE.Matrix4().makeBasis(u, v, n).setPosition(c));
-          const ghostMat = new THREE.PointsMaterial({
-            color: 0x2dd4bf,
-            size: 0.0038,
-            sizeAttenuation: true,
-            transparent: true,
-            opacity: 0.45,
-          });
-          const ghost = new THREE.Points(localGeom, ghostMat);
-          ghost.frustumCulled = false;
-          group.add(ghost);
           const rotator = new THREE.Object3D();
           const curMat = new THREE.PointsMaterial({
-            color: 0xff5a4d,
-            size: 0.0052,
+            color: colorAttr ? 0xffffff : 0xff5a4d,
+            vertexColors: Boolean(colorAttr),
+            size: 0.0062,
             sizeAttenuation: true,
             transparent: true,
-            opacity: 0.96,
+            opacity: 0.98,
           });
           const curPoints = new THREE.Points(localGeom, curMat);
           curPoints.frustumCulled = false;
@@ -869,7 +875,11 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
       if (!dynInfo?.available || !bufferUrl || !metas.length) return;
       (async () => {
         try {
-          const res = await fetch(`${API}${bufferUrl}`);
+          const colorsUrl = dynInfo?.colors_url;
+          const [res, resColors] = await Promise.all([
+            fetch(`${API}${bufferUrl}`),
+            colorsUrl ? fetch(`${API}${colorsUrl}`) : Promise.resolve(null),
+          ]);
           if (!res.ok) throw new Error(`dynamic buffer ${res.status}`);
           const buffer = await res.arrayBuffer();
           if (dynTokenRef.current !== token) return;
@@ -877,33 +887,29 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
           const attr = new THREE.BufferAttribute(arr, 3);
           const curGeom = new THREE.BufferGeometry();
           curGeom.setAttribute('position', attr);
+          let hasColor = false;
+          if (resColors && resColors.ok) {
+            const rgb = new Uint8Array(await resColors.arrayBuffer());
+            if (rgb.length >= arr.length) {
+              curGeom.setAttribute('color', new THREE.BufferAttribute(rgb, 3, true));
+              hasColor = true;
+            }
+          }
           curGeom.setDrawRange(0, 0);
-          const oldGeom = new THREE.BufferGeometry();
-          oldGeom.setAttribute('position', attr);
-          oldGeom.setDrawRange(0, 0);
           const curMat = new THREE.PointsMaterial({
-            color: 0xff5a4d,
-            size: 0.006,
+            color: hasColor ? 0xffffff : 0xff5a4d,
+            vertexColors: hasColor,
+            size: 0.0092,
             sizeAttenuation: true,
             transparent: true,
-            opacity: 0.96,
-          });
-          const oldMat = new THREE.PointsMaterial({
-            color: 0x2dd4bf,
-            size: 0.0046,
-            sizeAttenuation: true,
-            transparent: true,
-            opacity: 0.5,
+            opacity: 0.99,
           });
           const curPoints = new THREE.Points(curGeom, curMat);
-          const oldPoints = new THREE.Points(oldGeom, oldMat);
           curPoints.frustumCulled = false;
-          oldPoints.frustumCulled = false;
           const holder = new THREE.Group();
-          holder.add(oldPoints);
           holder.add(curPoints);
           dynGroup.add(holder);
-          objDynRef.current = { samples: metas, curGeom, oldGeom, lastIndex: -1 };
+          objDynRef.current = { samples: metas, curGeom, lastIndex: -1 };
           updateTimeVisuals(timeRef.current);
         } catch {
           /* dynamic layer is optional; scene cloud stays visible */
@@ -1455,7 +1461,7 @@ export function MotionWorkspace({ onToast }: { onToast: (message: string) => voi
               </section>
 
               <section className="panel motion-panel">
-                <div className="section-label"><span>三维重建（VGGT-1B）</span><span className="quick-tag">相对尺度</span></div>
+                <div className="section-label"><span>三维重建（VGGT-1B）</span><span className="quick-tag">{detail.reconstruction?.metric_calibration?.available ? '已标定' : '相对尺度'}</span></div>
                 <div className="motion-kv">
                   <div><small>重建引擎</small><b>{detail.reconstruction?.engine ?? 'VGGT-1B'}</b></div>
                   <div><small>模型 / 权重</small><b>{detail.reconstruction?.model ?? 'facebook/VGGT-1B'}</b></div>
@@ -1464,11 +1470,14 @@ export function MotionWorkspace({ onToast }: { onToast: (message: string) => voi
                   <div><small>尺度状态</small><b>{detail.reconstruction?.scale_status ?? '相对尺度（未标定）'}</b></div>
                   <div><small>坐标系</small><b>{detail.reconstruction?.coordinate_system ?? 'VGGT 场景坐标（相对尺度）'}</b></div>
                   <div><small>点云来源帧</small><b>{detail.reconstruction?.cloud_frames?.join(', ') ?? '0'}</b></div>
-                  <div><small>场景点云（多关键帧合并）</small><b>{detail.reconstruction?.scene_cloud?.available ? `${(detail.reconstruction.scene_cloud.points ?? 0).toLocaleString()} pts · ${detail.reconstruction.scene_cloud.keyframes ?? detail.reconstruction?.keyframes ?? '—'} 关键帧合并（已剔除运动组件）` : '—'}</b></div>
+                  <div><small>场景点云（多关键帧合并）</small><b>{detail.reconstruction?.scene_cloud?.available ? `${(detail.reconstruction.scene_cloud.points ?? 0).toLocaleString()} pts · ${detail.reconstruction.scene_cloud.keyframes ?? detail.reconstruction?.keyframes ?? '—'} 关键帧合并（已剔除运动组件区域）` : '—'}</b></div>
                   {detail.kind === 'gear_rotation' ? (
-                    <div><small>变化点云（齿轮组件）</small><b>{detail.reconstruction?.gear_cloud?.available ? `${(detail.reconstruction.gear_cloud.points ?? 0).toLocaleString()} pts · 随实测转角绕拟合轴转动（参考 t=${fmt(detail.reconstruction.gear_cloud.reference_t_s, 2)} s）` : '—'}</b></div>
+                    <div><small>变化点云（齿轮组件）</small><b>{detail.reconstruction?.gear_cloud?.available ? `${(detail.reconstruction.gear_cloud.points ?? 0).toLocaleString()} pts · 重建组件真实颜色随实测转角绕拟合轴转动（参考 t=${fmt(detail.reconstruction.gear_cloud.reference_t_s, 2)} s）` : '—'}</b></div>
                   ) : (
-                    <div><small>变化点云（移动组件）</small><b>{dynamicInfo?.available ? `${dynamicSamples.length} 个采样 · 共 ${(dynamicInfo.total_points ?? 0).toLocaleString()} pts（每采样 ≤ ${dynamicInfo.max_points_per_sample ?? '—'}）` : '—'}</b></div>
+                    <div><small>变化点云（移动组件整体区域）</small><b>{dynamicInfo?.available ? `${dynamicSamples.length} 个采样 · 共 ${(dynamicInfo.total_points ?? 0).toLocaleString()} pts（每采样 ≤ ${dynamicInfo.max_points_per_sample ?? '—'}，真实颜色，旧位置不保留）` : '—'}</b></div>
+                  )}
+                  {detail.reconstruction?.metric_calibration?.available && (
+                    <div><small>米制标定</small><b>1 相对单位 = {detail.reconstruction.metric_calibration.meters_per_unit} m（{detail.reconstruction.metric_calibration.method ?? '已知长度参考'}）</b></div>
                   )}
                   <div><small>输入签名</small><b>{detail.reconstruction?.input_signature ? `${detail.reconstruction.input_signature.slice(0, 12)}…（输入变化自动重跑 VGGT）` : '—'}</b></div>
                   {detail.kind === 'gear_rotation' && detail.reconstruction?.gear?.available && (
@@ -1585,7 +1594,7 @@ export function MotionWorkspace({ onToast }: { onToast: (message: string) => voi
                       data-dyn-points={detail.reconstruction?.gear_cloud?.points ?? 0}
                       data-dyn-angle={fmt(currentGearSample?.angle_deg, 1)}
                     >
-                      变化点云：齿轮组件 {(detail.reconstruction?.gear_cloud?.points ?? 0).toLocaleString()} pts · 随实测转角 {fmt(currentGearSample?.angle_deg, 1)}°（橙红当前 / 青色参考位置）
+                      变化点云：齿轮组件 {(detail.reconstruction?.gear_cloud?.points ?? 0).toLocaleString()} pts · 随实测转角 {fmt(currentGearSample?.angle_deg, 1)}°（真实颜色）
                     </span>
                   ) : (
                     <span
@@ -1595,23 +1604,21 @@ export function MotionWorkspace({ onToast }: { onToast: (message: string) => voi
                       data-dyn-points={currentDynamicSample?.count ?? 0}
                       data-dyn-t={fmt(currentDynamicSample?.t, 2)}
                     >
-                      变化点云：移动组件 {currentDynamicSample?.count ?? 0} pts · t={fmt(currentDynamicSample?.t, 2)} s（橙红当前 / 青色上一时刻）
+                      变化点云：移动组件 {currentDynamicSample?.count ?? 0} pts · t={fmt(currentDynamicSample?.t, 2)} s（整体区域·真实颜色·旧位置已移除）
                     </span>
                   )}
                 </div>
                 <div className="scene-overlay motion-legend">
                   {detail.kind === 'gear_rotation' ? (
                     <>
-                      <span><i className="legend-dot" style={{ background: '#9ca3af' }} />VGGT 场景点云（5 关键帧合并，真实颜色）</span>
-                      <span><i className="legend-dot" style={{ background: '#ff5a4d' }} />齿轮组件点云·当前（随实测转角转动）</span>
-                      <span><i className="legend-dot" style={{ background: '#2dd4bf' }} />齿轮组件点云·参考位置（重建时刻）</span>
+                      <span><i className="legend-dot" style={{ background: '#9ca3af' }} />VGGT 场景点云（5 关键帧合并，已剔除齿轮区域）</span>
+                      <span><i className="legend-dot" style={{ background: '#ff5a4d' }} />齿轮组件点云（真实颜色，随实测转角转动）</span>
                       <span><i className="legend-dot" style={{ background: '#4ade80' }} />拟合齿轮平面 / 圆环（VGGT）</span>
                     </>
                   ) : (
                     <>
-                      <span><i className="legend-dot" style={{ background: '#9ca3af' }} />VGGT 场景点云（5 关键帧合并，真实颜色）</span>
-                      <span><i className="legend-dot" style={{ background: '#ff5a4d' }} />变化点云·当前时刻（移动组件 3D 点簇）</span>
-                      <span><i className="legend-dot" style={{ background: '#2dd4bf' }} />变化点云·上一时刻旧位置</span>
+                      <span><i className="legend-dot" style={{ background: '#9ca3af' }} />VGGT 场景点云（5 关键帧合并，已剔除运动组件区域）</span>
+                      <span><i className="legend-dot" style={{ background: '#ff5a4d' }} />变化点云：移动组件当前整体区域（真实颜色，旧位置不保留）</span>
                       <span><i className="legend-dot" style={{ background: '#4ade80' }} />监测区 3D 包围盒（VGGT 反投影）</span>
                     </>
                   )}

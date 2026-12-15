@@ -31,9 +31,9 @@ Set-Location '<仓库根>\3D巡检'; .\scripts\run_cached.ps1
 .\.venv\Scripts\python.exe scripts\fetch_motion_demo_data.py
 .\.venv\Scripts\python.exe scripts\prepare_motion_demo_data.py
 .\.venv\Scripts\python.exe scripts\verify_motion_demo.py
-# 后端测试（96 项）/ 浏览器端到端验收（合成对照，非现场）
+# 后端测试（97 项）/ 浏览器端到端验收（合成对照，非现场）
 .\.venv\Scripts\python.exe -m unittest discover -s backend\tests -t .
 .\.venv\Scripts\python.exe scripts\verify_occupancy_demo.py
 ```
 
-默认首屏为「检修区巡检」；顶部「真实运动 3D 标注」为第七轮真实数据运动异常标注演示（真实公开拍摄视频 → VGGT-1B 重建 → 齿轮转动/物体移动 3D 标注；5 关键帧合并场景点云 + 齿轮组件点云随实测转角旋转 / 移动目标逐采样变化点云与屏幕标注；VGGT 为相对尺度、角速度为视频时间轴实测）；既有 IRIS 单期场景、VGGT 重建对照、双视角与齿轮台架保留在顶部「独立演示（IRIS / VGGT / 双视角 / 齿轮）」入口。完整功能、配置字段、接口与逐轮验收记录见 [3D巡检/README.md](3D巡检/README.md)。
+默认首屏为「检修区巡检」；顶部「真实运动 3D 标注」为第七轮真实数据运动异常标注演示（真实公开拍摄视频或用户视频 → VGGT-1B 重建 → 齿轮转动/物体移动 3D 标注；5 关键帧合并场景点云已剔除运动区域 + 齿轮组件真彩点云随实测转角旋转 / 移动组件逐采样真彩区域级点云与屏幕标注，旧位置不保留；支持已知长度米制标定与 JSON/CSV 报告导出）；既有 IRIS 单期场景、VGGT 重建对照、双视角与齿轮台架保留在顶部「独立演示（IRIS / VGGT / 双视角 / 齿轮）」入口。完整功能、配置字段、接口与逐轮验收记录见 [3D巡检/README.md](3D巡检/README.md)。

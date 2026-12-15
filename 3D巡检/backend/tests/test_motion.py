@@ -149,12 +149,19 @@ def _object_case() -> dict:
                 "available": True,
                 "mode": "object_movement",
                 "buffer_url": "/data/motion/cases/object-test/dynamic.bin",
+                "colors_url": "/data/motion/cases/object-test/dynamic_rgb.bin",
+                "color_format": "rgb24",
                 "total_points": 2400,
-                "max_points_per_sample": 1100,
+                "max_points_per_sample": 2600,
                 "samples": [
                     {"t": 0.2, "offset": 0, "count": 900},
                     {"t": 0.4, "offset": 900, "count": 700},
                 ],
+            },
+            "metric_calibration": {
+                "available": True,
+                "meters_per_unit": 0.5,
+                "distance_m": 0.25,
             },
         },
         "video": {
@@ -312,6 +319,30 @@ class MotionDemoTestCase(unittest.TestCase):
         self.assertEqual(rec["default_cloud_keyframe"], 0)
         self.assertEqual(rec["input_signature"], "abc123")
 
+    def test_report_and_metric_displacement(self) -> None:
+        detail = md.public_case_detail("object-test")
+        self.assertTrue(
+            detail["reconstruction"]["metric_calibration"]["available"]
+        )
+        events = detail["evaluation"]["events"]
+        self.assertTrue(events)
+        for ev in events:
+            self.assertIsNotNone(ev.get("displacement_m"))
+            if ev.get("displacement_vggt_units") is not None:
+                self.assertAlmostEqual(
+                    ev["displacement_m"],
+                    round(ev["displacement_vggt_units"] * 0.5, 4),
+                    places=3,
+                )
+        report = md.case_report("object-test")
+        self.assertEqual(report["report_type"], "motion_inspection")
+        self.assertEqual(report["case_id"], "object-test")
+        self.assertTrue(report["events"])
+        self.assertTrue(
+            report["scale"]["metric_calibration"]["available"]
+        )
+        self.assertNotIn("samples", report["reconstruction"]["dynamic"])
+
     def test_public_detail_exposes_scene_and_dynamic_clouds(self) -> None:
         gear = md.public_case_detail("gear-test")["reconstruction"]
         self.assertEqual(
@@ -335,6 +366,11 @@ class MotionDemoTestCase(unittest.TestCase):
         )
         self.assertEqual(len(obj["dynamic"]["samples"]), 2)
         self.assertEqual(obj["dynamic"]["total_points"], 2400)
+        self.assertEqual(
+            obj["dynamic"]["colors_url"],
+            "/data/motion/cases/object-test/dynamic_rgb.bin",
+        )
+        self.assertGreaterEqual(obj["dynamic"]["max_points_per_sample"], 2000)
 
     def test_case_video_path_resolves_inside_motion_dir(self) -> None:
         case = md.load_case("gear-test")

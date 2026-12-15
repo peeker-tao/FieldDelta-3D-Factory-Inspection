@@ -4571,6 +4571,65 @@ def motion_case_evaluate(
         ) from exc
 
 
+@app.get("/api/motion/cases/{case_id}/report")
+def motion_case_report(case_id: str, format: str = "json"):
+    """Export an engineering inspection report (JSON or CSV events table)."""
+    try:
+        report = motion_demo.case_report(case_id)
+    except motion_demo.MotionDemoError as exc:
+        raise HTTPException(
+            status_code=exc.status, detail={"code": exc.code, "message": exc.message}
+        ) from exc
+    if format.lower() != "csv":
+        return report
+    import csv
+    import io
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(
+        [
+            "case_id",
+            "kind",
+            "event_type",
+            "start_s",
+            "end_s",
+            "duration_s",
+            "peak_t",
+            "sample_count",
+            "max_area_px",
+            "displacement_vggt_units",
+            "displacement_m",
+            "scale_status",
+        ]
+    )
+    scale_status = (report.get("scale") or {}).get("scale_status") or ""
+    for ev in report.get("events") or []:
+        writer.writerow(
+            [
+                report["case_id"],
+                report["kind"],
+                ev.get("type"),
+                ev.get("start_s"),
+                ev.get("end_s"),
+                ev.get("duration_s"),
+                ev.get("peak_t"),
+                ev.get("sample_count"),
+                ev.get("max_area_px"),
+                ev.get("displacement_vggt_units"),
+                ev.get("displacement_m"),
+                scale_status,
+            ]
+        )
+    return Response(
+        content=buf.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="motion-report-{case_id}.csv"'
+        },
+    )
+
+
 @app.get("/api/motion/cases/{case_id}/video")
 def motion_case_video(case_id: str):
     try:

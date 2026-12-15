@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import math
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -411,10 +412,22 @@ def _merge_object_params(
     return merged
 
 
+def _metric_meters_per_unit(case: dict[str, Any]) -> float | None:
+    cal = (case.get("reconstruction") or {}).get("metric_calibration") or {}
+    if not cal.get("available"):
+        return None
+    try:
+        value = float(cal.get("meters_per_unit"))
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) and value > 0 else None
+
+
 def evaluate_object(
     case: dict[str, Any], params: dict[str, Any] | None = None
 ) -> dict[str, Any]:
     merged = _merge_object_params(case, params)
+    mpu = _metric_meters_per_unit(case)
     analysis = case.get("analysis") or {}
     samples = analysis.get("samples") or []
     zone = _case_zone(case)
@@ -469,7 +482,16 @@ def evaluate_object(
                 "max_area_px": ev["max_area_px"],
                 "peak_t": round(ev["peak_t"], 3),
                 "displacement_vggt_units": disp,
-                "displacement_note": "VGGT 相对尺度（未做外部标定），非米制测量",
+                "displacement_m": (
+                    round(float(disp) * mpu, 4)
+                    if disp is not None and mpu is not None
+                    else None
+                ),
+                "displacement_note": (
+                    "已用已知长度参考标定：VGGT 相对单位 × 米/单位换算（非直接测量，需现场校验）"
+                    if mpu is not None
+                    else "VGGT 相对尺度（未做外部标定），非米制测量"
+                ),
                 "zone_name": merged["zone_name"],
                 "in_zone": zone_enabled,
                 "path_3d": [s.get("centroid_3d") for s in segs if s.get("centroid_3d")],
@@ -630,6 +652,7 @@ def public_case_detail(
             "scene_cloud": reconstruction.get("scene_cloud"),
             "dynamic": reconstruction.get("dynamic"),
             "zone_3d": reconstruction.get("zone_3d"),
+            "metric_calibration": reconstruction.get("metric_calibration"),
             "note": reconstruction.get("note"),
         },
         "registry": entry,
@@ -656,6 +679,47 @@ def evaluate_by_id(
         "kind": case["kind"],
         **result,
         "params": result.get("params"),
+    }
+
+
+def case_report(
+    case_id: str, params: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Engineering inspection report: case metadata, params, evaluation and events."""
+    case = load_case(case_id)
+    evaluation = evaluate(case, params)
+    analysis = case.get("analysis") or {}
+    reconstruction = case.get("reconstruction") or {}
+    return {
+        "report_type": "motion_inspection",
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "case_id": case["id"],
+        "kind": case["kind"],
+        "title": case["title"],
+        "source": case.get("source"),
+        "video": case.get("video"),
+        "params": evaluation.get("params"),
+        "summary": evaluation.get("summary"),
+        "events": evaluation.get("events"),
+        "analysis_summary": analysis.get("summary"),
+        "scale": {
+            "scale_status": reconstruction.get("scale_status"),
+            "metric_calibration": reconstruction.get("metric_calibration"),
+        },
+        "reconstruction": {
+            "engine": reconstruction.get("engine"),
+            "model": reconstruction.get("model"),
+            "keyframes": reconstruction.get("keyframes"),
+            "input_signature": reconstruction.get("input_signature"),
+            "scene_cloud": reconstruction.get("scene_cloud"),
+            "gear_cloud": reconstruction.get("gear_cloud"),
+            "dynamic": {
+                k: v
+                for k, v in (reconstruction.get("dynamic") or {}).items()
+                if k != "samples"
+            },
+        },
+        "declarations": case.get("declarations"),
     }
 
 
