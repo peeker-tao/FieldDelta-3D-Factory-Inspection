@@ -2597,6 +2597,7 @@ function App() {
         <nav className="top-nav">
           <button className={`nav-item ${appMode === 'change' ? 'active' : ''}`} onClick={() => setAppMode('change')}><Layers3 size={15} />检修区巡检</button>
           <button className={`nav-item ${appMode === 'motion' ? 'active' : ''}`} onClick={() => setAppMode('motion')}><Activity size={15} />真实运动 3D 标注</button>
+          <button className="nav-item" onClick={() => window.open('/thermal.html', '_blank', 'noopener,noreferrer')}><Layers3 size={15} />泵房热巡检（RGB + 红外）</button>
           <button className={`nav-item ${appMode === 'inspect' ? 'active' : ''}`} onClick={() => setAppMode('inspect')}><Activity size={15} />独立演示（IRIS / VGGT / 双视角 / 齿轮）</button>
           <button className="nav-item" onClick={() => setToast(scene?.demo ? '当前为程序化模拟场景（联调用）。' : `当前场景：${scene?.title}；来源：${scene?.source}；模型：${scene?.model ?? '—'}`)}><Layers3 size={15} />场景资产</button>
           <button className="nav-item" onClick={() => window.open(`${API}/api/inspections/export`, '_blank')}><Download size={15} />导出记录</button>
