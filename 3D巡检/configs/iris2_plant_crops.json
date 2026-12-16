@@ -1,0 +1,135 @@
+{
+  "source_dataset": "IRIS-v2 Zone A",
+  "source_license": "CC-BY-NC-ND-4.0",
+  "note": "厂房整室多视角裁切：4 个相邻站点（1018/1019/1027/1028）× 4 个世界方位（0/90/180/270°），HFOV 100°、pitch -6°，覆盖 360°；用于 VGGT-1B 多视角重建与站点位置对齐。",
+  "crops": [
+    {
+      "original_panorama": "PANO_CHOP_1018.jpg",
+      "yaw_deg": -96.6,
+      "pitch_deg": -6.0,
+      "hfov_deg": 100.0,
+      "output_width": 1024,
+      "output_height": 768
+    },
+    {
+      "original_panorama": "PANO_CHOP_1019.jpg",
+      "yaw_deg": 151.3,
+      "pitch_deg": -6.0,
+      "hfov_deg": 100.0,
+      "output_width": 1024,
+      "output_height": 768
+    },
+    {
+      "original_panorama": "PANO_CHOP_1027.jpg",
+      "yaw_deg": 64.5,
+      "pitch_deg": -6.0,
+      "hfov_deg": 100.0,
+      "output_width": 1024,
+      "output_height": 768
+    },
+    {
+      "original_panorama": "PANO_CHOP_1028.jpg",
+      "yaw_deg": -60.4,
+      "pitch_deg": -6.0,
+      "hfov_deg": 100.0,
+      "output_width": 1024,
+      "output_height": 768
+    },
+    {
+      "original_panorama": "PANO_CHOP_1018.jpg",
+      "yaw_deg": 173.4,
+      "pitch_deg": -6.0,
+      "hfov_deg": 100.0,
+      "output_width": 1024,
+      "output_height": 768
+    },
+    {
+      "original_panorama": "PANO_CHOP_1019.jpg",
+      "yaw_deg": 61.3,
+      "pitch_deg": -6.0,
+      "hfov_deg": 100.0,
+      "output_width": 1024,
+      "output_height": 768
+    },
+    {
+      "original_panorama": "PANO_CHOP_1027.jpg",
+      "yaw_deg": -25.5,
+      "pitch_deg": -6.0,
+      "hfov_deg": 100.0,
+      "output_width": 1024,
+      "output_height": 768
+    },
+    {
+      "original_panorama": "PANO_CHOP_1028.jpg",
+      "yaw_deg": -150.4,
+      "pitch_deg": -6.0,
+      "hfov_deg": 100.0,
+      "output_width": 1024,
+      "output_height": 768
+    },
+    {
+      "original_panorama": "PANO_CHOP_1018.jpg",
+      "yaw_deg": 83.4,
+      "pitch_deg": -6.0,
+      "hfov_deg": 100.0,
+      "output_width": 1024,
+      "output_height": 768
+    },
+    {
+      "original_panorama": "PANO_CHOP_1019.jpg",
+      "yaw_deg": -28.7,
+      "pitch_deg": -6.0,
+      "hfov_deg": 100.0,
+      "output_width": 1024,
+      "output_height": 768
+    },
+    {
+      "original_panorama": "PANO_CHOP_1027.jpg",
+      "yaw_deg": -115.5,
+      "pitch_deg": -6.0,
+      "hfov_deg": 100.0,
+      "output_width": 1024,
+      "output_height": 768
+    },
+    {
+      "original_panorama": "PANO_CHOP_1028.jpg",
+      "yaw_deg": 119.6,
+      "pitch_deg": -6.0,
+      "hfov_deg": 100.0,
+      "output_width": 1024,
+      "output_height": 768
+    },
+    {
+      "original_panorama": "PANO_CHOP_1018.jpg",
+      "yaw_deg": -6.6,
+      "pitch_deg": -6.0,
+      "hfov_deg": 100.0,
+      "output_width": 1024,
+      "output_height": 768
+    },
+    {
+      "original_panorama": "PANO_CHOP_1019.jpg",
+      "yaw_deg": -118.7,
+      "pitch_deg": -6.0,
+      "hfov_deg": 100.0,
+      "output_width": 1024,
+      "output_height": 768
+    },
+    {
+      "original_panorama": "PANO_CHOP_1027.jpg",
+      "yaw_deg": 154.5,
+      "pitch_deg": -6.0,
+      "hfov_deg": 100.0,
+      "output_width": 1024,
+      "output_height": 768
+    },
+    {
+      "original_panorama": "PANO_CHOP_1028.jpg",
+      "yaw_deg": 29.6,
+      "pitch_deg": -6.0,
+      "hfov_deg": 100.0,
+      "output_width": 1024,
+      "output_height": 768
+    }
+  ]
+}

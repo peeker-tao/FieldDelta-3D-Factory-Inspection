@@ -17,6 +17,7 @@ import {
   LoaderCircle,
   MapPin,
   Maximize2,
+  Orbit,
   Radio,
   RefreshCw,
   Search,
@@ -79,6 +80,13 @@ type TwoViewSample = {
   frame_b: number;
   pixel_b: [number, number];
 };
+type CameraPreset = {
+  position?: number[];
+  target?: number[];
+  min_distance?: number;
+  max_distance?: number;
+  radius_m?: number;
+};
 type Scene = {
   title: string;
   source: string;
@@ -91,6 +99,7 @@ type Scene = {
   point_cloud_filter?: { relative_depth_tolerance: number };
   point_cloud_provenance?: PointCloudProvenance;
   display_transform?: { origin_iris_m?: number[]; formula?: string };
+  camera_preset?: CameraPreset;
   two_view_sample?: TwoViewSample;
   asset_base?: string;
   point_count: number;
@@ -258,6 +267,7 @@ function SceneView({
   gearPoseRef,
   gearFocus,
   onGearClick,
+  autoRotate,
 }: {
   scene: Scene | null;
   selected: AlertRecord | null;
@@ -273,6 +283,7 @@ function SceneView({
   gearPoseRef: MutableRefObject<GearPoseState>;
   gearFocus: { deviceId: string; nonce: number } | null;
   onGearClick: (deviceId: string) => void;
+  autoRotate: boolean;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
@@ -357,6 +368,24 @@ function SceneView({
     const center = sphere.center.clone();
     const radius = Math.max(sphere.radius, 0.05);
     fitRadiusRef.current = radius;
+    const preset = sceneRef.current?.demo ? undefined : sceneRef.current?.camera_preset;
+    const presetPosition = Array.isArray(preset?.position) && preset?.position.length === 3 ? preset.position : null;
+    const presetTarget = Array.isArray(preset?.target) && preset?.target.length === 3 ? preset.target : null;
+    if (presetPosition && presetTarget) {
+      // Scene-provided interior view (e.g. room reconstructions): keep the camera
+      // inside the reconstructed volume so orbiting never leaves the shell.
+      const presetRadius = Number(preset?.radius_m ?? radius);
+      fitRadiusRef.current = Math.max(presetRadius, 0.05);
+      controls.target.set(Number(presetTarget[0]), Number(presetTarget[1]), Number(presetTarget[2]));
+      camera.position.set(Number(presetPosition[0]), Number(presetPosition[1]), Number(presetPosition[2]));
+      camera.near = Math.max(radius / 1000, 0.0005);
+      camera.far = Math.max(radius * 80, camera.near * 1000);
+      camera.updateProjectionMatrix();
+      controls.minDistance = Math.max(Number(preset?.min_distance ?? 0.15), 0.01);
+      controls.maxDistance = Math.max(Number(preset?.max_distance ?? radius * 1.2), controls.minDistance + 0.1);
+      controls.update();
+      return;
+    }
     controls.target.copy(center);
     camera.position.copy(center).add(new THREE.Vector3(radius * 1.45, radius * 0.95, radius * 1.65));
     camera.near = Math.max(radius / 1000, 0.0005);
@@ -687,7 +716,7 @@ function SceneView({
         ? new THREE.PointsMaterial({ size: 0.035, vertexColors: true, transparent: true, opacity: 0.85, sizeAttenuation: true })
         : isLidar
           ? new THREE.PointsMaterial({ size: Math.max(radius / 560, 0.003), vertexColors: geometry.hasAttribute('color'), sizeAttenuation: true })
-          : new THREE.PointsMaterial({ size: Math.max(radius / 460, 0.001), vertexColors: true, sizeAttenuation: true });
+          : new THREE.PointsMaterial({ size: Math.max(radius / 700, 0.001), vertexColors: true, sizeAttenuation: true });
       const points = new THREE.Points(geometry, material);
       points.name = isLidar ? 'lidar-reference-points' : 'vggt-scene-points';
       pointGroup.add(points);
@@ -1040,6 +1069,13 @@ function SceneView({
     const offset = new THREE.Vector3(item.radius * 2.6, item.radius * 1.7, item.radius * 3.4);
     focusCameraRef.current(target, offset, 0.08);
   }, [gearFocus]);
+
+  useEffect(() => {
+    const controls = controlsRef.current;
+    if (!controls) return;
+    controls.autoRotate = autoRotate;
+    controls.autoRotateSpeed = 0.9;
+  }, [autoRotate]);
 
   useEffect(() => {
     if (scene?.demo) {
@@ -1777,6 +1813,7 @@ function App() {
   const [query, setQuery] = useState('');
   const [focus, setFocus] = useState(0);
   const [resetKey, setResetKey] = useState(0);
+  const [autoRotate, setAutoRotate] = useState(false);
   const [twoFrameA, setTwoFrameA] = useState(0);
   const [twoFrameB, setTwoFrameB] = useState(1);
   const [twoPixelA, setTwoPixelA] = useState<[number, number] | null>(null);
@@ -2810,6 +2847,7 @@ function App() {
               <h1>{scene?.title ?? '真实工业场景三维巡检'} <span className="scene-tag">{scene?.demo ? 'SIMULATED' : 'REAL VGGT'}</span></h1>
             </div>
             <div className="scene-controls">
+              <button className={`tool-button ${autoRotate ? 'on' : ''}`} title="切换相机自动环绕" onClick={() => setAutoRotate((value) => !value)}><Orbit size={14} />自动环绕</button>
               <button className="tool-button" onClick={() => setResetKey((value) => value + 1)}><Maximize2 size={14} />重置视角</button>
               <button className="tool-button" onClick={() => setToast(scene?.demo ? '当前显示的是程序化构建的模拟场景，用于联调，不是真实重建结果。' : (provenance?.scale_status ?? 'VGGT 点云尺度未校准，仅作对照。'))}><CircleHelp size={15} /></button>
             </div>
@@ -2830,6 +2868,7 @@ function App() {
               gearPoseRef={gearPoseRef}
               gearFocus={gearFocus}
               onGearClick={(deviceId) => { void handleGearClick(deviceId); }}
+              autoRotate={autoRotate}
             />
             {cloudFailed && cloudStatus && (
               <div className="scene-overlay cloud-error" role="alert">

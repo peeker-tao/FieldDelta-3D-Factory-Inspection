@@ -76,7 +76,11 @@ export function VggtFilterPanel({
         <div className="panel-head">
           <div><div className="eyebrow">VGGT TUNABLE CLOUD</div><h2>VGGT 点云调节</h2></div>
         </div>
-        <div className="vggt-empty">当前场景没有导出可调候选点数据（vggt_candidates）。</div>
+        <div className="vggt-empty">
+          当前场景没有导出逐帧可调候选点（vggt_candidates）。
+          <br />
+          多视角深度融合场景（如 iris2-zoneA-plant）的 VGGT 图层直接显示已按站点位姿与 LiDAR 尺度标定后的融合点云（cloud.ply），不再提供逐帧候选调参。
+        </div>
       </section>
     );
   }

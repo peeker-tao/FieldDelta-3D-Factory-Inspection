@@ -581,3 +581,4 @@
 .motion-toggle-row [data-layer=dynamic].active{color:#ffb755;border-color:#a9652e;background:#362415}
 .motion-stage .motion-change-chip{color:#ffcc83;border-color:#975b2d;background:#2f2117}
 @container (max-width:599px){.motion-stage .motion-inset,.motion-stage .scene-top-left{display:none}}
+.tool-button.on{border-color:#47786e;color:#b9e8d8;background:#142a33}

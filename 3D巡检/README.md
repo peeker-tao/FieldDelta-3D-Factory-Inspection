@@ -5,6 +5,7 @@
 > **当前默认入口**是第六轮的 **固定工位检修区占用巡检试点**：工位一次性配置（检修区、固定配准参考区、站位、固定控制点、阈值版本、已确认空置基准版本）与日常巡检分离；巡检员只需选工位、选择/导入本次复扫并复核占用候选，系统自动采用当前有效空置基准与阈值，并提供视线/遮挡判断、未观测区域统计、需重扫/需补拍提示与完整证据追溯。
 > **第七轮新增顶部入口「真实运动 3D 标注」**：用真实公开拍摄视频（Mixkit 免费素材）经官方 VGGT-1B 重建后，做**齿轮转动（实测转速/方向/累计转角 + 3D 齿轮平面/圆环/旋转相位标注）**与**物体移动（相机运动补偿后的移动目标检测 + 3D 点簇/质心/轨迹 + 监测区 3D 包围盒与事件判定）**的 3D 标注演示，参数可实时重算；**变化点云随视频时间真的在变**：5 关键帧合并场景点云（剔除运动组件防重影）+ 齿轮组件点云绕拟合轴按实测转角旋转 / 移动目标逐采样 3D 点簇 + 包围盒 + 屏幕标注；素材来源/许可/相对尺度/测量时间轴等声明写入界面与 `reports/motion_3d_demo.md`。
 > 既有能力全部保留：**真实 IRIS-v2 全景裁切 → 官方 VGGT-1B 推理 → 真实点云/关键帧接入页面 → 关键帧照片创建巡检点 → 三维标记聚焦**、**双视角同部位米制三维定位验证**、**真实工厂双期点云变化巡检**（两期采集管理 → 预检/配准/共同范围/可见性 → 双向变化候选 → 复核/移位配对/历史记录）、**动态齿轮台架视频巡检**；这些入口统一收在顶部「独立演示（IRIS / VGGT / 双视角 / 齿轮）」。
+> **第八轮**升级了「独立演示」的厂房重建图层：4 个相邻站点 × 多目标透视裁切（44 视角）分批 VGGT-1B 推理 + IRIS 站点位姿 + 逐视角 LiDAR 尺度标定 + 体素融合，得到 800,000 点室内多视角融合点云（`iris2-zoneA-plant`），并新增室内默认视角与「自动环绕」；详见 `reports/plant_multiview_reconstruction.md`。
 > 红外/双光巡检、仪表越界检测保留为下一阶段/模拟联调能力，均在界面中标明“模拟样例（非实测）”。
 
 ## 文档导航
@@ -12,6 +13,7 @@
 | 文档 | 内容 |
 | --- | --- |
 | `reports/motion_3d_demo.md` | 第七轮真实数据 3D 运动异常标注演示：真实素材来源与许可、VGGT 重建与光流测量流水线、齿轮/物体用例实测结果、界面与接口、验收结果、限制与待实测 |
+| `reports/plant_multiview_reconstruction.md` | 第八轮独立演示厂房多视角 VGGT 重建：裁切/分批推理/站点位姿/逐视角尺度标定/体素融合、室内视角与自动环绕、验证与限制 |
 | `reports/cloud_review.md` | 点云巡检复核与离线报告（`review.html`）：使用方法、报告内容、验证结果与试点/商用边界 |
 | `samples/motion-sample-data.zip` | 运动演示示例数据包（约 15 MB，2 个可查看用例），由 `scripts/pack_motion_sample.py` 生成，`scripts/restore_motion_sample.py` 还原 |
 | `reports/occupancy_pilot.md` | 第六轮占用巡检交付报告：修改文件、工位配置说明、候选/视线/覆盖判定、各轮数据来源、软件联调验收结果、待实测清单 |
@@ -46,6 +48,19 @@ Set-Location 'D:\document\工创赛\3D巡检\frontend'; npm.cmd run build
 - `run_cached.ps1` 在缺少 `data/motion/registry.json` 时会自动还原该示例包；同时会自动补齐首屏合成数据（`generate_demo.py`、`generate_change_demo_data.py`）。
 - 示例包不含 VGGT 权重、`vggt_cache.npz`、每关键帧点云等重建中间产物；其余 3 个用例可用 `scripts/fetch_motion_demo_data.py` + `scripts/prepare_motion_demo_data.py` 重建（需要 VGGT-1B 源码/权重与 `.venv-vggt`）。维护者修改/新增用例后可用 `scripts/pack_motion_sample.py` 重新打包。
 - 首屏「检修区巡检」与「双期点云复核」的合成工位数据由 `generate_change_demo_data.py` 在首次启动时自动生成（程序化合成，`synthetic: true`）。
+
+## 本次交付（第八轮）：独立演示 厂房多视角 VGGT 重建与室内视角
+
+> **数据声明**：本轮点云由官方 VGGT-1B（CPU）在 IRIS-v2 Zone A 四个相邻站点（PANO_CHOP_1018/1019/1027/1028）的多目标透视裁切上分批推理；相机位姿取 IRIS 实测站点位置与标定全景/裁切几何（**未使用 VGGT 位姿头**，自检显示 11 批中仅 2 批可通过位姿头对齐），每个视角的深度尺度用一个标量按 LiDAR 参考标定，并用 LiDAR 距离做一致性筛选。因此该图层是“真实数据重建演示/对照入口”，不是独立的几何精度验证，默认巡检仍使用彩色 LiDAR 实扫。详见 `reports/plant_multiview_reconstruction.md`。
+
+- 输入裁切：`data/raw/iris2/crops_plant_targets/t02…t12`（10 个目标 × 4 站点，HFOV 75°–85°）与 `data/raw/iris2/crops_valve/`（阀门 4 视角，HFOV 70°），均为 1024×768，按 `iris2_geometry` 标定几何朝目标点渲染；`configs/iris2_plant_crops.json` + `data/raw/iris2/crops_plant/`（4 站点 × 4 世界方位 HFOV 100°）是早期 360° 方位裁切试验，位姿头对齐不稳定，未纳入最终融合，仅保留配置与裁切供对照。
+- 推理：`scripts/reconstruct_vggt.py` 分批（每批 4 视角，11 批 44 视角，CPU 约 43 s/批）写入 `data/scenes/_plant_*`、`_valve_vggt_raw`（下划线目录不参与活动场景选择）。
+- 融合：新增 `scripts/build_plant_scene.py` —— 逐视角 LiDAR 尺度标定（44/44 视角通过，`within_10cm` 0.47–0.95，尺度 3.4–8.9 m/VGGT 单位）→ 8,934,464 原始点 → 1 cm 体素融合（保留 1,533,446）→ LiDAR ≤0.15 m 离群剔除（1,400,324）→ 降采样 800,000 点，写入新场景 `data/scenes/iris2-zoneA-plant/`。
+- 效果（到 IRIS-v2 LiDAR 最近点距离）：上一版（4 视角候选均衡 218,901 点）≤5 cm 39.6% / ≤10 cm 65.7% / ≤20 cm 68.7%；本轮（800,000 点）≤5 cm 73.3% / ≤10 cm 92.7% / ≤20 cm 99.8%；覆盖范围由约 4.5×2.0×3.6 m 扩大到约 9.6×3.6×7.0 m。
+- 场景资产：`cloud.ply`（800,000 点，显示坐标）、`camera_depth_cache.npz`（12 个关键帧米制深度 + 显示坐标外参，供关键帧点击反投影）、`pixel_transforms.json`、`scene.json`（含 `point_cloud_provenance`、`point_cloud_filter`、`alignment`、`scale_calibration`、`reference_lidar`、`localization_lidar`（复用阀门场景 5,000,000 点米制定位缓存）、`two_view_sample`、`camera_preset`）。
+- 前端：`Scene` 支持 `camera_preset`（默认室内视点为阀门区域西南侧约 3.7 m，朝向阀门；环绕距离限制 0.35–4.0 m，避免相机转到重建范围之外），右上新增「自动环绕」按钮；`frontend/dist` 已重新构建。
+- 旧资产保留：`iris2-zoneA-valve`（4 视角精化云 + 812,224 候选点）与 `iris2-zoneA-metric`（旧 3 视角）原样保留作基线对照；`build_plant_scene.py` 默认读取 `data/scenes/_plant_t*` 与 `_valve_vggt_raw`，可用 `--batches` 指定批次、`--dry-run` 只看统计。
+- 限制：无独立控制点，不报告绝对定位精度；单面重建（遮挡/背面无点）；覆盖仅限 4 个站点周围；VGGT 官方权重为非商用授权。
 
 ## 本次交付（第七轮）：真实数据 3D 运动异常标注演示（齿轮转动 / 物体移动）
 
