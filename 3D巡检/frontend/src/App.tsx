@@ -32,6 +32,7 @@ import type { GearDevice, GearDisplayState, GearPoseState, GearRunDetail, GearRu
 import { ChangeInspectionPanel, ChangeScene } from './change';
 import type { ChangeCatalog, ChangeRunDetail, ChangeRunSummary, ChangeViewMode } from './change';
 import { MotionWorkspace } from './motion';
+import { EmbeddedDemo } from './embed';
 
 type Point = [number, number, number];
 type Device = { id: string; name: string; kind: string; state: string; position: Point; color: string };
@@ -1826,10 +1827,11 @@ function App() {
   const [pendingRetry, setPendingRetry] = useState<{ label: string; run: () => void } | null>(null);
   const [vggtFilter, setVggtFilter] = useState<VggtFilter>({ preset: 'balanced', tolerance: 0.05, minSupport: 1, minNeighbors: 20 });
   const [vggtStats, setVggtStats] = useState<VggtStats | null>(null);
-  const [appMode, setAppMode] = useState<'inspect' | 'change' | 'motion'>(() => {
+  const [officeSample, setOfficeSample] = useState(() => typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('sample') === 'office');
+  const [appMode, setAppMode] = useState<'inspect' | 'change' | 'motion' | 'iris' | 'rgbd' | 'arm'>(() => {
     if (typeof window === 'undefined') return 'change';
     const mode = new URLSearchParams(window.location.search).get('mode');
-    return mode === 'motion' || mode === 'inspect' || mode === 'change' ? mode : 'change';
+    return mode === 'arm' || mode === 'rgbd' || mode === 'iris' || mode === 'motion' || mode === 'inspect' || mode === 'change' ? mode : 'change';
   });
   const [changeCatalog, setChangeCatalog] = useState<ChangeCatalog | null>(null);
   const [changeRuns, setChangeRuns] = useState<ChangeRunSummary[]>([]);
@@ -2597,8 +2599,11 @@ function App() {
         <nav className="top-nav">
           <button className={`nav-item ${appMode === 'change' ? 'active' : ''}`} onClick={() => setAppMode('change')}><Layers3 size={15} />检修区巡检</button>
           <button className={`nav-item ${appMode === 'motion' ? 'active' : ''}`} onClick={() => setAppMode('motion')}><Activity size={15} />真实运动 3D 标注</button>
+          <button className={`nav-item ${appMode === 'rgbd' ? 'active' : ''}`} onClick={() => setAppMode('rgbd')}><Layers3 size={15} />跨视角实拍</button>
+          <button className={`nav-item ${appMode === 'arm' ? 'active' : ''}`} onClick={() => setAppMode('arm')}><Layers3 size={15} />机械臂实拍</button>
+          <button className={`nav-item ${appMode === 'iris' ? 'active' : ''}`} onClick={() => setAppMode('iris')}><Layers3 size={15} />IRIS 三机位</button>
           <button className="nav-item" onClick={() => window.open('/thermal.html', '_blank', 'noopener,noreferrer')}><Layers3 size={15} />泵房热巡检（RGB + 红外）</button>
-          <button className={`nav-item ${appMode === 'inspect' ? 'active' : ''}`} onClick={() => setAppMode('inspect')}><Activity size={15} />独立演示（IRIS / VGGT / 双视角 / 齿轮）</button>
+          <button className={`nav-item ${appMode === 'inspect' ? 'active' : ''}`} title="IRIS / VGGT / 双视角 / 齿轮" onClick={() => setAppMode('inspect')}><Activity size={15} />独立演示</button>
           <button className="nav-item" onClick={() => setToast(scene?.demo ? '当前为程序化模拟场景（联调用）。' : `当前场景：${scene?.title}；来源：${scene?.source}；模型：${scene?.model ?? '—'}`)}><Layers3 size={15} />场景资产</button>
           <button className="nav-item" onClick={() => window.open(`${API}/api/inspections/export`, '_blank')}><Download size={15} />导出记录</button>
         </nav>
@@ -2626,7 +2631,19 @@ function App() {
         </div>
       )}
 
-      {appMode === 'motion' ? (
+      {appMode === 'arm' ? (
+        <EmbeddedDemo name="rh20t" title="RH20T 机械臂实拍运动标注" />
+      ) : appMode === 'rgbd' ? (
+        <div style={{height:'calc(100vh - 66px)',display:'flex',flexDirection:'column'}}>
+          <div style={{display:'flex',gap:8,padding:'6px 12px',alignItems:'center'}}>
+            <button className={`nav-item ${officeSample ? '' : 'active'}`} onClick={()=>setOfficeSample(false)}>工业拆装 · 四机位</button>
+            <button className={`nav-item ${officeSample ? 'active' : ''}`} onClick={()=>setOfficeSample(true)}>办公工位 · 书本</button>
+          </div>
+          <EmbeddedDemo name={officeSample ? 'rgbd' : 'industrial'} title={officeSample ? '办公工位实拍' : '工业拆装多视角实拍'} frameStyle={{flex:1,height:'auto',minHeight:0}} />
+        </div>
+      ) : appMode === 'iris' ? (
+        <EmbeddedDemo name="iris" title="IRIS 厂房三机位运动标注" />
+      ) : appMode === 'motion' ? (
         <MotionWorkspace onToast={setToast} />
       ) : (
       <main className="workspace">
@@ -2848,6 +2865,7 @@ function App() {
               <h1>{scene?.title ?? '真实工业场景三维巡检'} <span className="scene-tag">{scene?.demo ? 'SIMULATED' : 'REAL VGGT'}</span></h1>
             </div>
             <div className="scene-controls">
+              <button className="tool-button" style={{color:'#65f4c5',whiteSpace:'nowrap'}} onClick={() => setAppMode('arm')} title="切换到 RH20T 实拍工位">机械臂回放</button>
               <button className={`tool-button ${autoRotate ? 'on' : ''}`} title="切换相机自动环绕" onClick={() => setAutoRotate((value) => !value)}><Orbit size={14} />自动环绕</button>
               <button className="tool-button" onClick={() => setResetKey((value) => value + 1)}><Maximize2 size={14} />重置视角</button>
               <button className="tool-button" onClick={() => setToast(scene?.demo ? '当前显示的是程序化构建的模拟场景，用于联调，不是真实重建结果。' : (provenance?.scale_status ?? 'VGGT 点云尺度未校准，仅作对照。'))}><CircleHelp size={15} /></button>

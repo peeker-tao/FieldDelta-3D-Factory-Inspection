@@ -84,7 +84,9 @@ def pack_sample(
             f"缺少运动演示注册表：{registry_path}（先运行 scripts/prepare_motion_demo_data.py 或 scripts/restore_motion_sample.py）"
         )
     registry = json.loads(registry_path.read_text(encoding="utf-8"))
-    entries = [e for e in registry.get("cases", []) if isinstance(e, dict) and e.get("id")]
+    entries = [
+        e for e in registry.get("cases", []) if isinstance(e, dict) and e.get("id")
+    ]
     if case_ids:
         wanted = [c for c in case_ids if c]
         by_id = {e["id"]: e for e in entries}
@@ -97,7 +99,9 @@ def pack_sample(
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     packed_cases: dict[str, list[str]] = {}
-    with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+    with zipfile.ZipFile(
+        out_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6
+    ) as archive:
         for entry in entries:
             case_id = entry["id"]
             case_dir = motion_dir / "cases" / case_id
@@ -108,7 +112,9 @@ def pack_sample(
                 if required not in files:
                     raise SystemExit(f"用例 {case_id} 缺少必需文件：{required}")
             if not any(name in files for name in OPTIONAL_FILES):
-                raise SystemExit(f"用例 {case_id} 缺少点云文件（cloud_scene / gear / dynamic）")
+                raise SystemExit(
+                    f"用例 {case_id} 缺少点云文件（cloud_scene / gear / dynamic）"
+                )
             for rel in files:
                 archive.write(case_dir / rel, f"cases/{case_id}/{rel}")
             packed_cases[case_id] = files
@@ -140,7 +146,9 @@ def main() -> int:
         default=",".join(DEFAULT_CASES),
         help=f"要打包的用例 ID（逗号分隔；默认 {','.join(DEFAULT_CASES)}）",
     )
-    parser.add_argument("--motion-dir", default=str(MOTION_DIR), help="data/motion 目录")
+    parser.add_argument(
+        "--motion-dir", default=str(MOTION_DIR), help="data/motion 目录"
+    )
     parser.add_argument("--out", default=str(DEFAULT_OUT), help="输出 zip 路径")
     args = parser.parse_args()
     case_ids = [c.strip() for c in args.cases.split(",") if c.strip()]

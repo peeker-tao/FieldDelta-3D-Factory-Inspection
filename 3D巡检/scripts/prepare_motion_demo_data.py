@@ -649,7 +649,7 @@ def unproject_plane_batch(
     return unproject_world_batch(d, u, v, kf)
 
 
-def observed_gear(world, gear, reference, spec):
+def observed_gear(world, gear, reference, spec, margin=0):
     """Separate the fitted component from the surrounding plates in the reference view."""
     mask = gear_disc_mask(world, gear, 1.15, .50)
     if not spec:
@@ -664,14 +664,16 @@ def observed_gear(world, gear, reference, spec):
     step = 2*np.pi/spec["spokes"]
     angle = (np.arctan2(dy,dx)-np.pi+step/2) % step - step/2
     inner, outer = spec["rim"]
-    spoke = (np.abs(np.sin(angle))*rho <= spec["spoke_width"]/2) & (rho < inner)
-    hub = rho <= spec["hub"]
+    inner -= margin
+    outer += margin
+    spoke = (np.abs(np.sin(angle))*rho <= spec["spoke_width"]/2 + margin) & (rho < inner)
+    hub = rho <= spec["hub"] + margin
     # Use image-space tooth sectors at the observed outer edge.
-    tooth = np.cos(30*np.arctan2(dy,dx)) > .26
-    rim = (rho >= inner) & ((rho <= outer) | (tooth & (rho <= spec["tips"])))
-    mask &= (spoke | hub | rim) & (rho > spec["bore"])
+    tooth = np.cos(30*np.arctan2(dy,dx)) > .26 - .20*margin
+    rim = (rho >= inner) & ((rho <= outer) | (tooth & (rho <= spec["tips"] + margin)))
+    mask &= (spoke | hub | rim) & (rho > spec["bore"] - margin)
     for hx,hy in spec["holes"]:
-        mask &= (x-hx)**2 + (y-hy)**2 > 10**2
+        mask &= (x-hx)**2 + (y-hy)**2 > (10-margin)**2
     return mask
 
 
@@ -1203,12 +1205,13 @@ def analyze_objects(
             comps = track_components(labels, min_area)
         else:
             flow_masks[idx] = (mask > 0)
-        kf = nearest_keyframe(keyframes, t_s)
+        pose = nearest_keyframe(keyframes, t_s)
         objects = []
         sample_dyn_pts: list[np.ndarray] = []
         sample_dyn_cols: list[np.ndarray] = []
         share = max(320, limit // max(len(comps), 1))
         for comp in comps:
+            kf = pose
             cx_p, cy_p = comp["centroid_px"]
             in_zone = (zx0 <= cx_p <= zx1) and (zy0 <= cy_p <= zy1)
             # tracking by nearest centroid
@@ -1302,9 +1305,21 @@ def analyze_objects(
                 accepted = np.flatnonzero(good)
                 good[:] = False
                 good[accepted[np.linspace(0, len(accepted) - 1, share, dtype=int)]] = True
-            arr = unproject_world_batch(d[good], xs_s[good], ys_s[good], kf)
+            # Map reference-camera z to the camera used for the current image rays.
+            z = d[good]
+            if pose["index"] != kf["index"]:
+                rays = unproject_world_batch(np.ones_like(z), xs_s[good], ys_s[good], pose)
+                camera = np.asarray(pose["extrinsics_camera_from_world"])
+                origin = -camera[:, :3].T @ camera[:, 3]
+                row = np.asarray(kf["extrinsics_camera_from_world"])[2]
+                scale_z = (rays-origin) @ row[:3]
+                z = (z - (row[:3] @ origin + row[3])) / np.maximum(scale_z, 1e-8)
+                valid = (scale_z > .1) & (z > 0) & np.isfinite(z)
+                good[np.flatnonzero(good)[~valid]] = False
+                z = z[valid]
+            arr = unproject_world_batch(z, xs_s[good], ys_s[good], pose)
             cols = frame[ys_s[good], xs_s[good]][:, ::-1]
-            depth_mean = float(np.median(d[good])) if good.any() else float("nan")
+            depth_mean = float(np.median(z)) if good.any() else float("nan")
             if len(arr):
                 sample_dyn_pts.append(arr.astype(np.float32))
                 sample_dyn_cols.append(cols.astype(np.uint8))
@@ -1327,6 +1342,8 @@ def analyze_objects(
                 "cloud_offset": dyn_offset + sum(map(len, sample_dyn_pts)) - len(arr),
                 "cloud_count": len(arr),
                 "support_ratio": round(supported_ratio, 4),
+                "pose_t_s": pose["t_s"],
+                "usable_for_displacement": bool(len(arr) and (tracked is None or supported_ratio >= .5)),
                 "mask_transfer_fraction": round(transferred / len(xs_s), 4),
                 "coverage": round((supported_ratio + (filled+transferred)/len(xs_s)), 4),
                 "interpolated_fraction": round(filled / len(xs_s), 4),
@@ -1503,7 +1520,7 @@ def evaluate_object_events(
         segments = ev["segments"]
         if dur < min_dur - 1e-9:
             return
-        supported = [s["centroid_3d"] for s in segments if s["centroid_3d"]]
+        supported = [s["centroid_3d"] for s in segments if s["centroid_3d"] and s.get("usable_for_displacement", True)]
         first, last = (supported[0], supported[-1]) if len(supported) >= 2 else (None, None)
         disp = None
         if first and last:
@@ -1565,6 +1582,7 @@ def evaluate_object_events(
                     "bbox_px": obj["bbox_px"],
                     "centroid_px": obj["centroid_px"],
                     "centroid_3d": obj["centroid_3d"],
+                    "usable_for_displacement": obj.get("usable_for_displacement", True),
                     "points_3d": obj.get("points_3d") or [],
                     "area_px": obj["area_px"],
                 }
@@ -1909,7 +1927,7 @@ def build_case(case: dict, sources: dict, reuse_vggt: bool = True) -> dict:
         def exclude_gear(kf: dict, world: np.ndarray, uv: np.ndarray) -> np.ndarray:
             if not gear3d.get("available"):
                 return np.zeros(len(world), dtype=bool)
-            return observed_gear(world, gear3d, keyframes[gear3d["keyframe_index"]], case.get("component_mask"))
+            return observed_gear(world, gear3d, keyframes[gear3d["keyframe_index"]], case.get("component_mask"), margin=5)
 
         scene_cloud = build_scene_cloud(case, case_dir, keyframes, cache, exclude_gear)
         reconstruction["gear_cloud"] = gear_cloud

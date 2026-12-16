@@ -1,0 +1,87 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><title>真实多视角 · 工位物体标注</title><style>
+*{box-sizing:border-box}body{background:#08131c;color:#e3edf3;font:14px "Microsoft Yahei",sans-serif;margin:0;padding:16px}header,nav,.row{display:flex;align-items:center;gap:9px;flex-wrap:wrap}header{justify-content:space-between;margin-bottom:14px}h2,h3,p{margin:6px 0}small,p{color:#9cb4c5;line-height:1.65}b,em{color:#52e3bf;font-style:normal}button,a{border:1px solid #294453;background:#102635;color:#c7e3ec;border-radius:7px;padding:8px 12px;font:inherit;cursor:pointer;text-decoration:none}button.active,button:hover,a:hover{border-color:#41dcbd;color:#8bffdc;background:#103632}main{display:grid;grid-template-columns:minmax(0,1fr) 342px;gap:14px}section,aside{background:#0c1b26;border:1px solid #203743;border-radius:12px;padding:14px}#space{height:clamp(385px,57vh,950px);position:relative;background:radial-gradient(#163344,#081520);margin:12px 0;border-radius:8px;overflow:hidden}canvas{display:block}#legend{position:absolute;top:14px;left:14px;pointer-events:none}#tag{position:absolute;bottom:12px;left:12px;background:#07131ae6;padding:9px;border-radius:6px;pointer-events:none}#pics{display:grid;grid-template-columns:1fr 1fr;gap:10px}figure{margin:0;position:relative}figcaption{position:absolute;left:8px;top:6px;color:white;background:#081520cc;padding:4px}img{width:100%;height:clamp(125px,19vh,290px);object-fit:contain;background:black;cursor:zoom-in;border-radius:8px}select{background:#112937;color:white;border:1px solid #355261;padding:6px}article button{display:block;text-align:left;width:100%;margin:10px 0;padding:14px}strong{color:#ffb85e}article small{display:block;margin-top:5px}hr{border:0;border-top:1px solid #294453;margin:15px 0}#info{line-height:1.85}dialog{background:black;border:1px solid #41dcbd}dialog img{width:80vw;height:80vh;cursor:zoom-out}@media(max-width:890px){main{grid-template-columns:1fr}}@media print{body{background:white;color:black}nav,header .row{display:none}main{grid-template-columns:65% 35%}#space{height:330px}aside,section{background:white;color:black}small,p{color:#345}button{color:#123}}
+
+#space{height:clamp(350px,54vh,890px)}main{grid-template-columns:minmax(0,1fr) minmax(320px,28vw)}video{width:100%;aspect-ratio:1.5;border-radius:6px;background:black;display:block}#photos{display:flex;gap:7px;margin-top:10px}figure{width:25%}figure img{width:100%;height:auto}#text{position:absolute;pointer-events:none;color:#ffd381;background:#19170aeb;border:1px solid orange;padding:5px;border-radius:6px;transform:translate(-50%,-100%)}input{accent-color:#41dcbd;flex:1}nav{gap:6px}button{padding:7px 10px;font-size:13px}#live{font:15px monospace;color:#56e2bb}#line{margin:12px 0}#photos figcaption{font-size:11px}#cams{margin:9px 0}article button{padding:9px}#legend{background:#061319de;padding:6px 10px;border-radius:6px}@media(max-width:900px){main{grid-template-columns:1fr}}
+
+#photos{overflow-x:auto;padding-bottom:7px}figure{flex:0 0 18%}figure img{cursor:pointer}figure.sel{outline:2px solid #43dab4;outline-offset:-2px}#space{height:clamp(350px,52vh,800px)}video{aspect-ratio:4/3}#rect{border:1px dashed #ffe2a5;box-shadow:none}#rect{position:absolute;border:2px solid #ffaf44;box-shadow:0 0 2px black;pointer-events:none}#rect b{position:absolute;bottom:100%;left:-2px;color:#241807;background:#ffaf44;padding:2px 6px;font:12px sans-serif;white-space:nowrap}
+#tag,#text,#legend{font-size:13px}#state{color:#ffc065}#live{min-width:68px}#photos figcaption{pointer-events:none}article button{margin:6px 0}#current{margin-top:8px}aside p{margin:5px 0}#text{white-space:nowrap}nav button{padding:6px 9px}h2{font-size:20px}small{font-size:12px}header{margin-bottom:8px}body{padding:12px}
+</style><header><div><b>FIELD / VISION　　真实 RGB-D　 /　TUM 工位</b><h2>蓝色书本　·　跨视角重建与运动标注</h2><small>同一段采集　 /　26 张基准图 + 8 张桌面补充图　 /　视频逐帧回投　 /　橙色为跟踪目标</small></div><button id="save">导出逐帧报告</button></header>
+<main><section><nav id="nav"></nav><div id="space"><div id="legend"></div><div id="tag"></div><div id="text"></div></div>
+<div class="row" id="line"><button id="play">▶ 播放</button><button id="prev">前帧</button><input type="range" min="0" max="78" step="1" value="0" aria-label="回放帧"><button id="next">后帧</button><span id="live"></span><select id="rate"><option value=".25">¼ 速</option><option value=".5" selected>½ 速</option><option value="1">原速</option></select></div>
+<div class="row"><b>建模原图 · 34 张</b><small>点击切换到采集视角，双击放大</small></div><div id="photos"></div></section>
+<aside><div class="row" style="justify-content:space-between;margin-bottom:8px"><b>同场景视频</b><small>30 帧 / 秒 · 2.63 秒</small></div>
+<div style="position:relative"><video muted playsinline preload="auto"></video><svg id="outline" viewBox="0 0 640 480" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none"><path stroke="#ffa129" fill="#ffb83255" stroke-width="2"/></svg><div id="rect"><b>书本 01</b></div></div>
+<div id="current"></div><p id="state"></p><hr><b>变化记录　 /　点击定位</b><article></article>
+<details><summary>查看数据和判定依据</summary><p>来源：TUM RGB-D · freiburg3_walking_halfsphere。基准段选取 26 张已配准的彩色图和深度图，按 12 mm 体素融合，至少 3 帧支持。左椅和原书堆区域手工排除。另选 8 张后段图像，排除前景后补充桌面。</p><p>视频由后段真实彩色帧按时间戳采样。SAM 2 经人工提示跟踪书本、人员及座椅，深度与相机姿态用于反投影。橙框包围当前可见的有效深度点。遮挡、手部接触和深度误差会影响中心估计。</p><p>书本表面中心按 7 帧窗口平滑。相对初始位置偏移超过 7.5 cm 计为移动。相对偏移超过 25 cm 后，连续 11 帧中心与窗口首帧相距小于 4.2 cm 时提示趋稳。阈值适用于本段演示。</p></details></aside></main>
+<dialog onclick="this.close()"><img></dialog>
+<script type="importmap">IMPORTS</script><script type="module">
+import * as T from 'three';import {OrbitControls} from 'orbit';
+const data=DATASET,$=s=>document.querySelector(s),space=$('#space'),scene=new T.Scene(),camera=new T.PerspectiveCamera(46,1,.03,50),renderer=new T.WebGLRenderer({alpha:true,antialias:true,preserveDrawingBuffer:true});
+space.append(renderer.domElement);const ctl=new OrbitControls(camera,renderer.domElement);ctl.minDistance=.18;ctl.maxDistance=16;
+function decode(i){
+ const bytes=Uint8Array.from(atob(data.bin[i]),x=>x.charCodeAt(0)),v=new DataView(bytes.buffer),p=new Float32Array(bytes.length/3),c=new Float32Array(p.length);
+ for(let j=0;j<bytes.length;j+=9)for(let k=0;k<3;k++){p[j/3+k]=v.getInt16(j+2*k,true)/1000;c[j/3+k]=(bytes[j+6+k]/255)**2.2}
+ return [new T.BufferAttribute(p,3),new T.BufferAttribute(c,3)]
+}
+function points(attrs,size,tint){
+ const g=new T.BufferGeometry();g.setAttribute('position',attrs[0]);g.setAttribute('color',attrs[1]);
+ const obj=new T.Points(g,new T.PointsMaterial({vertexColors:!tint,color:tint||0xffffff,size}));obj.frustumCulled=false;scene.add(obj);return obj
+}
+const video=$('video'),range=$('input'),bg=points(decode(0),.034),dynamic=decode(1),book=points(dynamic,.026,0xff992c),person=points(dynamic,.037),seat=points(dynamic,.032);
+const box=new T.Box3Helper(new T.Box3(),0xffc057);box.material.depthTest=false;box.renderOrder=4;scene.add(box);
+const path=new T.Line(new T.BufferGeometry().setFromPoints(data.frames.map(f=>new T.Vector3(...f.xyz))),new T.LineBasicMaterial({color:0x45f1bf,depthTest:false}));path.renderOrder=3;scene.add(path);
+const ghost=new T.Mesh(new T.SphereGeometry(.018),new T.MeshBasicMaterial({color:0x45f1bf}));ghost.position.set(...data.frames[0].xyz);scene.add(ghost);
+let angle=0,annot=true,n=0,origin=-1;
+function render(){
+ renderer.render(scene,camera);
+ const q=new T.Vector3(...data.frames[n].xyz).add(new T.Vector3(0,.16,0)).project(camera);
+ const label=$('#text');label.hidden=!annot||q.z>1||Math.abs(q.x)>.94||Math.abs(q.y)>.94;
+ label.style.left=(q.x+1)*50+'%';label.style.top=(1-q.y)*50+'%';
+}
+const buttons=[];
+function show(i){
+ n=Math.min(data.frames.length-1,Math.max(0,i));const f=data.frames[n];
+ [book,person,seat].forEach((o,k)=>o.geometry.setDrawRange(...f.offsets[k]));
+ box.box.min.set(...f.bounds[0]);box.box.max.set(...f.bounds[1]);box.box.expandByScalar(.014);
+ box.visible=path.visible=ghost.visible=annot;path.geometry.setDrawRange(0,n+1);
+ $('#text').textContent='书本 01 · '+f.state;$('#tag').textContent='距起点约 '+(f.delta*100).toFixed(0)+' cm　·　目标 '+f.offsets[0][1]+' 点';
+ $('#legend').textContent=(origin<0?'固定空间 '+data.static_points.toLocaleString()+' 点':'采集视角 #'+data.views[origin].index)+'　·　绿色为经过的轨迹';
+ $('#live').textContent=f.t.toFixed(2)+' s';
+ $('#current').textContent='源帧 #'+f.i+'　·　第 '+(n+1)+' / '+data.frames.length+' 帧';
+ $('#state').textContent='手中蓝色书本　 /　'+f.state+'　 /　约 '+Math.round(f.delta*100)+' cm';
+ $('#outline path').setAttribute('d',f.outline.map(p=>'M'+p.join('L')+'Z').join(' '));const [l,t,r,b]=f.box;Object.assign($('#rect').style,{left:l/6.4+'%',top:t/4.8+'%',width:(r-l)/6.4+'%',height:(b-t)/4.8+'%'});
+ range.value=n;
+ document.querySelectorAll('article button').forEach((b,j)=>b.classList.toggle('active',f.state===data.frames[data.events[j]].state));
+ for(const [b,active] of buttons)b.classList.toggle('active',active());
+ render()
+}
+function look(){
+ camera.up.set(0,1,0);camera.fov=45;
+ if(origin>=0){const v=data.views[origin];camera.position.set(...v.eye);ctl.target.set(...v.aim);camera.up.set(...v.up).sub(camera.position).normalize();camera.fov=2*Math.atan(Math.max(240,320/camera.aspect)/539.2)*180/Math.PI}
+ else{
+ ctl.target.set(...(angle===4?[-.21,.76,.49]:[0,.73,.04]));const dist=angle===4?1.42:Math.max(2.94,4.6/camera.aspect);
+ camera.position.copy(ctl.target).addScaledVector(new T.Vector3(...[[.76,.6,1],[0,1,.0001],[0,.08,1],[1,.2,0],[.8,.47,.95]][angle]).normalize(),dist)}
+ camera.updateProjectionMatrix();ctl.update();
+ document.querySelectorAll('figure').forEach((f,i)=>f.classList.toggle('sel',i===origin));show(n)
+}
+ctl.addEventListener('change',render);
+function button(title,fn,active){let b=document.createElement('button');b.textContent=title;b.onclick=()=>{fn();show(n)};$('#nav').append(b);buttons.push([b,active])}
+;['斜视','俯视','正视','侧视','书本特写'].forEach((s,i)=>button(s,()=>{angle=i;origin=-1;look()},()=>origin<0&&angle===i));
+button('固定层',()=>bg.visible=!bg.visible,()=>bg.visible);
+button('人员与椅子',()=>person.visible=seat.visible=!person.visible,()=>person.visible);
+button('目标原色',()=>{const m=book.material;m.vertexColors=!m.vertexColors;m.color.set(m.vertexColors?0xffffff:0xff992c);m.needsUpdate=true},()=>book.material.vertexColors);
+button('3D 标注',()=>annot=!annot,()=>annot);
+function seek(k){
+ video.pause();k=Math.max(0,Math.min(data.frames.length-1,k));video.currentTime=(k+.1)/data.fps;show(k)
+}
+data.events.forEach((i,j)=>{const f=data.frames[i],b=document.createElement('button');b.innerHTML='<strong>'+f.t.toFixed(2)+' s　'+f.state+'</strong><small>'+['书本在左侧人员手中，靠近桌边','书本从桌沿向身前移动','书本停在身前，仍有小幅动作'][j]+'</small>';b.onclick=()=>{seek(i);annot=true;show(i)};$('article').append(b)});
+$('#play').onclick=()=>{if(video.paused){if(video.ended||n===data.frames.length-1)video.currentTime=0;video.play()}else video.pause()};
+video.onplay=()=>$('#play').textContent='Ⅱ 暂停';video.onpause=()=>$('#play').textContent='▶ 播放';
+range.oninput=()=>seek(+range.value);$('#prev').onclick=()=>seek(n-1);$('#next').onclick=()=>seek(n+1);
+$('#rate').onchange=()=>video.playbackRate=+$('#rate').value;
+function animate(){const i=Math.min(data.frames.length-1,Math.floor(video.currentTime*data.fps+.001));if(i!==n)show(i);requestAnimationFrame(animate)}
+data.images.forEach((s,i)=>{const f=document.createElement('figure');f.innerHTML='<img src="data:image/jpeg;base64,'+s+'"><figcaption>#'+data.views[i].index+'</figcaption>';$('#photos').append(f);f.onclick=()=>{origin=i;look()};f.ondblclick=()=>{$('dialog img').src=f.firstChild.src;$('dialog').showModal()}});
+$('#save').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({...data,bin:undefined,images:undefined,video:undefined},null,2)],{type:'application/json'}));a.download='TUM-书本逐帧标注.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)};
+new ResizeObserver(()=>{camera.aspect=space.clientWidth/space.clientHeight;renderer.setSize(space.clientWidth,space.clientHeight);look()}).observe(space);
+video.src='data:video/webm;base64,'+data.video;video.playbackRate=.5;video.onloadedmetadata=()=>seek(0);look();animate()
+</script></html>

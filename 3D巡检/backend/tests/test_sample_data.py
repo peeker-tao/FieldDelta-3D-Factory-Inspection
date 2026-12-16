@@ -19,7 +19,9 @@ RESTORE_SCRIPT = ROOT / "scripts" / "restore_motion_sample.py"
 
 
 def _load_restore_module():
-    spec = importlib.util.spec_from_file_location("restore_motion_sample", RESTORE_SCRIPT)
+    spec = importlib.util.spec_from_file_location(
+        "restore_motion_sample", RESTORE_SCRIPT
+    )
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
     spec.loader.exec_module(module)
@@ -77,7 +79,11 @@ class SampleDataTestCase(unittest.TestCase):
                     "note": "local",
                     "scale_status": "相对尺度（VGGT 未标定）",
                     "cases": [
-                        {"id": "local-case", "kind": "object_movement", "title": "本地用例"}
+                        {
+                            "id": "local-case",
+                            "kind": "object_movement",
+                            "title": "本地用例",
+                        }
                     ],
                 },
                 ensure_ascii=False,
@@ -116,7 +122,9 @@ class SampleDataTestCase(unittest.TestCase):
                 dynamic = rec["dynamic"]
                 self.assertTrue(dynamic["available"])
                 self.assertTrue(dynamic["samples"])
-                self.assertTrue((self.motion_dir / "cases" / case_id / "dynamic.bin").is_file())
+                self.assertTrue(
+                    (self.motion_dir / "cases" / case_id / "dynamic.bin").is_file()
+                )
                 self.assertTrue(
                     (self.motion_dir / "cases" / case_id / "dynamic_rgb.bin").is_file()
                 )
@@ -131,7 +139,9 @@ class SampleDataTestCase(unittest.TestCase):
         second = self.restore.restore_sample_data(SAMPLE_ZIP, self.motion_dir)
         self.assertEqual(second["written"], 0)
         self.assertEqual(second["skipped"], first["written"])
-        forced = self.restore.restore_sample_data(SAMPLE_ZIP, self.motion_dir, force=True)
+        forced = self.restore.restore_sample_data(
+            SAMPLE_ZIP, self.motion_dir, force=True
+        )
         self.assertEqual(forced["written"], first["written"])
         self.assertEqual(forced["skipped"], 0)
 

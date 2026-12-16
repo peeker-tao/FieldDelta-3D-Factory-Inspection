@@ -4544,6 +4544,33 @@ def changes_run_report(run_id: str) -> dict[str, Any]:
     return report
 
 
+EMBEDDED_MOTION_DEMOS = ("rh20t", "iris", "rgbd", "industrial", "factory", "arm")
+
+
+@app.get("/api/motion/embedded")
+def motion_embedded() -> dict[str, Any]:
+    """Availability of the self-contained embedded demo pages under data/motion.
+
+    Those pages are generated locally by scripts/pack_*.py and are not shipped
+    with the repository (data/ is ignored), so the console checks first and
+    shows build instructions instead of a blank iframe on a fresh clone.
+    """
+    motion_root = (DATA_DIR / "motion").resolve()
+    items: dict[str, dict[str, Any]] = {}
+    for name in EMBEDDED_MOTION_DEMOS:
+        page = (motion_root / name / "index.html").resolve()
+        available = page.is_relative_to(motion_root) and page.is_file()
+        items[name] = {
+            "url": f"/data/motion/{name}/index.html",
+            "available": available,
+            "size_mb": round(page.stat().st_size / 1_048_576, 1) if available else None,
+        }
+    return {
+        "available": {name: item["available"] for name, item in items.items()},
+        "items": items,
+    }
+
+
 @app.get("/api/motion/cases")
 def motion_cases() -> dict[str, Any]:
     return motion_demo.case_public_list()

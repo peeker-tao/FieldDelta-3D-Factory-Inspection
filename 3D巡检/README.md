@@ -2,6 +2,13 @@
 
 **[循环水泵房热巡检](scripts/thermal_rgb/README.md)**　VGGT 从 RGB 恢复几何，配对模拟温度矩阵提供热区和温升。可在控制台打开「泵房热巡检」，或下载后直接打开 `frontend/public/thermal.html`。
 
+> **顶部新增演示入口**（页面位于 `data/motion/<name>/index.html`，`data/` 不随仓库提交，未生成时控制台会显示生成命令）：
+> - **跨视角实拍**：工业拆装四机位（IMPACT 样本，`scripts/build_industrial.py` + `scripts/pack_industrial.py`）与办公工位书本（`scripts/build_rgbd_motion.py` + `scripts/pack_rgbd.py`）；
+> - **机械臂实拍**：RH20T 机械臂运动标注（`scripts/build_rh20t.py` + `scripts/pack_rh20t.py`）；
+> - **IRIS 三机位**：IRIS-v2 Zone A 厂房三机位回放与运输车辆运动标注（`scripts/iris_motion.py` + `scripts/pack_iris.py`）；
+> - **真实运动 3D 标注** 内另有「工厂多视角巡检 · 仿真」入口（`scripts/factory_multiview.py` + `scripts/pack_factory.py`）。
+> 这些内嵌页由后端 `/api/motion/embedded` 检查可用性（接口仅返回 `available`/`size_mb`），生成后在 `frontend` 目录运行 `npm.cmd run build` 并刷新页面。
+
 最新点云优化、离线复核和试点边界见 [点云巡检复核](reports/cloud_review.md)。历史轮次中的平面反投影和点数说明已更新。
 
 > **当前默认入口**是第六轮的 **固定工位检修区占用巡检试点**：工位一次性配置（检修区、固定配准参考区、站位、固定控制点、阈值版本、已确认空置基准版本）与日常巡检分离；巡检员只需选工位、选择/导入本次复扫并复核占用候选，系统自动采用当前有效空置基准与阈值，并提供视线/遮挡判断、未观测区域统计、需重扫/需补拍提示与完整证据追溯。
@@ -24,7 +31,7 @@
 | `reports/change_inspection.md` | 第四轮双期点云变化巡检技术与验收记录 |
 | `reports/dynamic_gear_demo.md`、`reports/vggt_presets_comparison.md` | 第三轮齿轮台架视频巡检与 VGGT 点云预设对照 |
 | `reports/vggt_geometry_improvement.md`、`reports/two_view_acceptance.md` | VGGT 阀门区域几何优化与双视角同部位验证 |
-| 下方各「本次交付」章节 | 第一~七轮逐轮交付记录（按时间倒序保留） |
+| 下方各「本次交付」章节 | 第一~八轮逐轮交付记录（按时间倒序保留） |
 
 **快速开始（Windows PowerShell）**
 

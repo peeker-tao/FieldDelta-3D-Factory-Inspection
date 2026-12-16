@@ -93,7 +93,11 @@ def restore_sample_data(
             existing = json.loads(registry_path.read_text(encoding="utf-8"))
         except ValueError:
             existing = None
-    prev_cases = [e for e in (existing or {}).get("cases", []) if isinstance(e, dict) and e.get("id")]
+    prev_cases = [
+        e
+        for e in (existing or {}).get("cases", [])
+        if isinstance(e, dict) and e.get("id")
+    ]
     by_id = {e["id"]: e for e in prev_cases}
     order = [e["id"] for e in prev_cases]
     for entry in sample_registry["cases"]:
@@ -145,11 +149,17 @@ def main() -> int:
     print(
         f"已还原示例数据：{summary['cases']}（写入 {summary['written']} 个文件，跳过 {summary['skipped']} 个已存在文件）"
     )
-    print(f"注册表：{Path(summary['motion_dir']) / 'registry.json'}（共 {summary['registry_cases']} 个用例）")
+    print(
+        f"注册表：{Path(summary['motion_dir']) / 'registry.json'}（共 {summary['registry_cases']} 个用例）"
+    )
     print("下一步：")
-    print("  1) 启动服务：.\\scripts\\run_cached.ps1 （或 .\\.venv\\Scripts\\python.exe -m uvicorn backend.app.main:app --app-dir . --host 127.0.0.1 --port 8000）")
+    print(
+        "  1) 启动服务：.\\scripts\\run_cached.ps1 （或 .\\.venv\\Scripts\\python.exe -m uvicorn backend.app.main:app --app-dir . --host 127.0.0.1 --port 8000）"
+    )
     print("  2) 打开 http://127.0.0.1:8000/?mode=motion 或顶部「真实运动 3D 标注」")
-    print("  如需恢复全部 5 个用例：运行 scripts/fetch_motion_demo_data.py 与 scripts/prepare_motion_demo_data.py（需要 VGGT 权重）")
+    print(
+        "  如需恢复全部 5 个用例：运行 scripts/fetch_motion_demo_data.py 与 scripts/prepare_motion_demo_data.py（需要 VGGT 权重）"
+    )
     return 0
 
 

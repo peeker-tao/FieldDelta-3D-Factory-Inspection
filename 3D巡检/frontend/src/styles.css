@@ -582,3 +582,19 @@
 .motion-stage .motion-change-chip{color:#ffcc83;border-color:#975b2d;background:#2f2117}
 @container (max-width:599px){.motion-stage .motion-inset,.motion-stage .scene-top-left{display:none}}
 .tool-button.on{border-color:#47786e;color:#b9e8d8;background:#142a33}
+
+/* Factory navigation */
+.topbar .nav-item{white-space:nowrap;padding-inline:8px;flex-shrink:0}
+.topbar .top-nav{min-width:0;overflow-x:auto;scrollbar-width:thin}
+@media(max-width:1400px){
+ .topbar{gap:12px;padding-inline:14px}
+ .topbar .brand{width:auto;flex-shrink:0}
+ .topbar .nav-item{font-size:11px;padding-inline:6px;gap:4px}
+ .topbar .top-nav{gap:3px}
+}
+
+/* Embedded standalone demos (data/motion/<name>/index.html) */
+.embedded-state{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:28px;text-align:center;color:#9fb6bc;background:#08131c;font-size:13px}
+.embedded-state b{color:#e3edf3;font-size:16px}
+.embedded-state code{display:block;max-width:760px;padding:8px 12px;border:1px solid #24404b;border-radius:8px;background:#0d2029;color:#b9e8d8;font-size:12px;white-space:pre-wrap;word-break:break-word}
+.embedded-state small{color:#7f96a0;font-size:11px}

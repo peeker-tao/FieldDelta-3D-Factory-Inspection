@@ -140,7 +140,7 @@ function select(i){
 }
 r.events.forEach((e,i)=>{
  const btn=document.createElement('button');
- btn.textContent=(i+1)+'　'+e.start_s+'–'+e.end_s+' 秒 · T'+e.track_id+'　'+e.type+'　'+e.depth_frames+'/'+e.sample_count+' 帧有深度'+(e.displacement_vggt_units==null?'':'　质心位移 '+e.displacement_vggt_units+'（相对）');
+ btn.textContent=(i+1)+'　'+e.start_s+'–'+e.end_s+' 秒 · T'+e.track_id+'　'+e.type+'　'+e.depth_frames+'/'+e.sample_count+' 帧有深度'+(e.displacement_vggt_units==null?'　位移证据不足':'　估计位移 '+e.displacement_vggt_units+'（相对） '+(e.displacement_interval_s||[]).join('–')+' 秒');
  btn.onclick=()=>select(i);$('list').append(btn);
 });
 $('reset').onclick=()=>{yaw=pitch=0;scale=1;draw()};

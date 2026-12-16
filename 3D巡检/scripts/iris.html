@@ -1,0 +1,81 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><title>IRIS-v2 · 运输车运动标注</title><style>
+*{box-sizing:border-box}body{background:#08131c;color:#e3edf3;font:14px "Microsoft Yahei",sans-serif;margin:0;padding:16px}header,nav,.row{display:flex;align-items:center;gap:9px;flex-wrap:wrap}header{justify-content:space-between;margin-bottom:14px}h2,h3,p{margin:6px 0}small,p{color:#9cb4c5;line-height:1.65}b,em{color:#52e3bf;font-style:normal}button,a{border:1px solid #294453;background:#102635;color:#c7e3ec;border-radius:7px;padding:8px 12px;font:inherit;cursor:pointer;text-decoration:none}button.active,button:hover,a:hover{border-color:#41dcbd;color:#8bffdc;background:#103632}main{display:grid;grid-template-columns:minmax(0,1fr) 342px;gap:14px}section,aside{background:#0c1b26;border:1px solid #203743;border-radius:12px;padding:14px}#space{height:clamp(385px,57vh,950px);position:relative;background:radial-gradient(#163344,#081520);margin:12px 0;border-radius:8px;overflow:hidden}canvas{display:block}#legend{position:absolute;top:14px;left:14px;pointer-events:none}#tag{position:absolute;bottom:12px;left:12px;background:#07131ae6;padding:9px;border-radius:6px;pointer-events:none}#pics{display:grid;grid-template-columns:1fr 1fr;gap:10px}figure{margin:0;position:relative}figcaption{position:absolute;left:8px;top:6px;color:white;background:#081520cc;padding:4px}img{width:100%;height:clamp(125px,19vh,290px);object-fit:contain;background:black;cursor:zoom-in;border-radius:8px}select{background:#112937;color:white;border:1px solid #355261;padding:6px}article button{display:block;text-align:left;width:100%;margin:10px 0;padding:14px}strong{color:#ffb85e}article small{display:block;margin-top:5px}hr{border:0;border-top:1px solid #294453;margin:15px 0}#info{line-height:1.85}dialog{background:black;border:1px solid #41dcbd}dialog img{width:80vw;height:80vh;cursor:zoom-out}@media(max-width:890px){main{grid-template-columns:1fr}}@media print{body{background:white;color:black}nav,header .row{display:none}main{grid-template-columns:65% 35%}#space{height:330px}aside,section{background:white;color:black}small,p{color:#345}button{color:#123}}
+
+#space{height:clamp(350px,54vh,890px)}main{grid-template-columns:minmax(0,1fr) minmax(320px,28vw)}video{width:100%;aspect-ratio:1.5;border-radius:6px;background:black;display:block}#photos{display:flex;gap:7px;margin-top:10px}figure{width:25%}figure img{width:100%;height:auto}#text{position:absolute;pointer-events:none;color:#ffd381;background:#19170aeb;border:1px solid orange;padding:5px;border-radius:6px;transform:translate(-50%,-100%)}input{accent-color:#41dcbd;flex:1}nav{gap:6px}button{padding:7px 10px;font-size:13px}#live{font:15px monospace;color:#56e2bb}#line{margin:12px 0}#photos figcaption{font-size:11px}#cams{margin:9px 0}article button{padding:9px}#legend{background:#061319de;padding:6px 10px;border-radius:6px}@media(max-width:900px){main{grid-template-columns:1fr}}
+</style><header><div><b>FIELD / VISION　　IRIS-v2　 /　ZONE A</b><h2>厂房通道　·　运输车三维运动标注</h2><small>真实厂房激光扫描　 /　运输车与路线为模拟　 /　三路视频为点云渲染</small></div><button id="save">导出标注报告</button></header>
+<main><section><nav id="nav"></nav><div id="space"><div id="legend">原色厂房　·　橙框 运输车　·　绿色 轨迹</div><div id="tag"></div><div id="text"></div></div>
+<div class="row" id="line"><button id="play">▶ 播放</button><input type="range" min="0" max="8.9333" step="0.001" value="0"><span id="live"></span></div>
+<b>IRIS 原始站点照片</b>　<small>静态参考，点击放大</small><div id="photos"></div></section>
+<aside><b>三机位同步回放</b>　<small>同一时刻切换机位</small><nav id="cams"></nav><div style="position:relative;overflow:hidden"><video muted playsinline preload="auto" style="display:block;width:100%;height:auto;aspect-ratio:1.5"></video><div id="rect" style="position:absolute;pointer-events:none;border:2px solid #ffb731;box-shadow:0 0 2px #121210"><span style="position:absolute;bottom:100%;left:-2px;background:#ffb731;color:#161717;font:bold 11px monospace;padding:3px;white-space:nowrap">AGV-01</span></div></div><p id="state"></p><hr><b>AGV-01　/　轨迹复核</b><article></article><p>模拟复核线设在 X = −1.50 m。以车体中心越线为准，点击事件可定位到对应帧。</p><small>扫描空洞代表缺少观测。视频中的车辆来自设定轨迹，不能用来证明现场违规或真实检出率。</small></aside></main><dialog onclick="this.close()"><img></dialog>
+<script type="importmap">IMPORTS</script><script type="module">
+import * as T from 'three';import {OrbitControls} from 'orbit';
+const data=DATASET,$=s=>document.querySelector(s),space=$('#space'),scene=new T.Scene(),camera=new T.PerspectiveCamera(45,1,.06,70),renderer=new T.WebGLRenderer({alpha:true,antialias:true,preserveDrawingBuffer:true});
+space.append(renderer.domElement);const ctl=new OrbitControls(camera,renderer.domElement);ctl.minDistance=.4;ctl.maxDistance=20;
+function points(i,size){
+ const bytes=Uint8Array.from(atob(data.bin[i]),x=>x.charCodeAt(0)),v=new DataView(bytes.buffer),p=[],c=[];
+ for(let j=0;j<bytes.length;j+=9)for(let k=0;k<3;k++){p.push(v.getInt16(j+2*k,true)/1000);c.push((bytes[j+6+k]/255)**2.2)}
+ let g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(p,3));g.setAttribute('color',new T.Float32BufferAttribute(c,3));
+ const obj=new T.Points(g,new T.PointsMaterial({vertexColors:true,size}));scene.add(obj);return obj
+}
+const bg=points(0,.038),cart=points(1,.017),video=$('video'),range=$('input'),track=new T.Group();scene.add(track);
+const box=new T.Box3Helper(new T.Box3(new T.Vector3(-.39,0,-.27),new T.Vector3(.39,.675,.27)),0xffae39);
+box.material.depthTest=false;box.renderOrder=4;track.add(box);
+const path=new T.Line(new T.BufferGeometry().setFromPoints(data.path.map(([x,y,z])=>new T.Vector3(x,y+.04,z))),new T.LineBasicMaterial({color:0x45f1bf,depthTest:false}));path.renderOrder=3;scene.add(path);
+const zone=new T.Mesh(new T.PlaneGeometry(.04,1.04),new T.MeshBasicMaterial({color:0xff5858,side:T.DoubleSide}));zone.rotation.x=-Math.PI/2;zone.position.set(-1.5,.43,1.58);scene.add(zone);
+let angle=0,cut=true,annot=true,cam=0,idx=-1;
+renderer.localClippingEnabled=true;
+function render(){
+ renderer.render(scene,camera);
+ const q=cart.position.clone().add(new T.Vector3(0,.76,0)).project(camera);
+ const label=$('#text');label.hidden=!annot||q.z>1||Math.abs(q.x)>.94||Math.abs(q.y)>.95;
+ label.style.left=(q.x+1)*50+'%';label.style.top=(1-q.y)*50+'%';
+}
+function mark(pt){
+ const r=$('#rect'), eye=new T.Vector3(...data.views[cam]),f=new T.Vector3(...data.focus).sub(eye).normalize(),right=f.clone().cross(new T.Vector3(0,1,0)).normalize(),up=right.clone().cross(f);
+ let xs=[],ys=[];
+ for(let x of [-.37,.37])for(let y of [0,.64])for(let z of [-.25,.25]){
+ const v=new T.Vector3(...pt).add(new T.Vector3(x,y,z)).sub(eye),depth=v.dot(f);
+ if(depth>.15){xs.push(360+530*v.dot(right)/depth);ys.push(240-530*v.dot(up)/depth)}}
+ r.hidden=!annot||!xs.length;
+ Object.assign(r.style,{left:Math.min(...xs)/7.2+'%',top:Math.min(...ys)/4.8+'%',width:(Math.max(...xs)-Math.min(...xs))/7.2+'%',height:(Math.max(...ys)-Math.min(...ys))/4.8+'%'})
+}
+function tick(force=false){
+ let n=Math.min(134,Math.floor(video.currentTime*15+.001));if(n===idx&&!force)return;idx=n;
+ let t=n/15,pt=data.path[n],move=data.path[0][0]-pt[0],status=t<1?'待发':t>=6?'停车':pt[0]<-1.5?'已越线':'行驶中';
+ mark(pt);cart.position.set(...pt);track.position.copy(cart.position);path.geometry.setDrawRange(0,n+1);
+ $('#text').textContent='AGV-01 · '+status;$('#tag').textContent='位移 '+move.toFixed(2)+' m　|　X '+pt[0].toFixed(2)+' m　|　'+status;
+ $('#state').textContent='机位 '+(cam+1)+'　·　第 '+(n+1)+' / 135 帧　·　'+status;
+ $('#live').textContent=t.toFixed(2)+' / 9.00 s';range.value=t;
+ document.querySelectorAll('article button').forEach((b,i)=>b.classList.toggle('active',i===(t>=6?2:t>=data.start?1:0)));
+ render()
+}
+const btns=[];
+function refresh(){
+ bg.material.clippingPlanes=cut?[new T.Plane(new T.Vector3(0,0,-1),angle===1||angle===3?5:2.64),new T.Plane(new T.Vector3(0,-1,0),2.46)]:[];
+ bg.material.needsUpdate=true;track.visible=zone.visible=path.visible=annot;
+ for(let [b,a] of btns)b.classList.toggle('active',a());tick(true)
+}
+function look(){
+ const target=new T.Vector3(-1.06,1.06,angle===1||angle===3?2.42:1.51);ctl.target.copy(target);
+ if(angle===4){ctl.target.set(...data.focus);camera.position.set(...data.views[cam]);camera.fov=2*Math.atan(Math.max(240,360/camera.aspect)/530)*180/Math.PI}
+ else{camera.fov=45;camera.position.copy(target).addScaledVector(new T.Vector3(...[[-.64,.61,1],[0,1,.0001],[0,.06,1],[-1,.08,0]][angle]).normalize(),Math.max(5.7,8.6/camera.aspect))}
+ camera.updateProjectionMatrix();ctl.update();refresh()
+}
+ctl.addEventListener('change',render);
+function btn(id,name,fn,active){let b=document.createElement('button');b.textContent=name;b.onclick=()=>{fn();refresh()};$(id).append(b);btns.push([b,active])}
+;['斜视','俯视','正视','侧视','视频机位'].forEach((s,i)=>btn('#nav',s,()=>{angle=i;cut=i!==4;look()},()=>angle===i));
+btn('#nav','剖切',()=>cut=!cut,()=>cut);btn('#nav','固定点云',()=>bg.visible=!bg.visible,()=>bg.visible);btn('#nav','变化点云',()=>cart.visible=!cart.visible,()=>cart.visible);btn('#nav','3D 标注',()=>annot=!annot,()=>annot);
+function select(i,t,go){
+ cam=i;video.pause();video.onloadedmetadata=()=>{video.currentTime=t;tick(true);if(go)video.play()};video.src='data:video/webm;base64,'+data.video[i];if(angle===4)look()
+}
+;['通道西侧','通道东侧','横向观察'].forEach((s,i)=>btn('#cams',s,()=>select(i,video.currentTime,!video.paused),()=>cam===i));
+const events=[[1,'开始移动','运输车沿通道向 −X 方向行驶'],[data.start,'车体中心越线','进入模拟复核区域，核对通行计划'],[data.stop,'越线后停车','位移 '+data.travel+' m，停留至片尾，共 3 s']];
+events.forEach(([t,s,d])=>{let b=document.createElement('button');b.innerHTML='<strong>'+t.toFixed(2)+' s　'+s+'</strong><small>'+d+'</small>';b.onclick=()=>{video.pause();video.currentTime=t;cart.visible=annot=true;angle=0;cut=true;look()};$('article').append(b)});
+$('#play').onclick=()=>{if(video.paused){if(video.ended)video.currentTime=0;video.play()}else video.pause()};
+video.onplay=()=>$('#play').textContent='Ⅱ 暂停';video.onpause=()=>$('#play').textContent='▶ 播放';range.oninput=()=>{video.pause();video.currentTime=+range.value};video.onseeked=()=>tick(true);
+function animate(){tick();requestAnimationFrame(animate)}
+data.images.forEach((s,i)=>{const f=document.createElement('figure');f.innerHTML='<img src="data:image/jpeg;base64,'+s+'"><figcaption>'+data.stations[i].slice(-4)+'</figcaption>';$('#photos').append(f);f.onclick=()=>{$('dialog img').src=f.firstChild.src;$('dialog').showModal()}});
+$('#save').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({...data,bin:undefined,images:undefined,video:undefined,events},null,2)],{type:'application/json'}));a.download='IRIS-AGV-01.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)};
+new ResizeObserver(()=>{camera.aspect=space.clientWidth/space.clientHeight;renderer.setSize(space.clientWidth,space.clientHeight);look()}).observe(space);
+select(0,3.2,false);look();animate()
+</script></html>

@@ -458,14 +458,11 @@ def evaluate_object(
             return
         segs = ev["segments"]
         disp = None
-        first_c = next(
-            (s.get("centroid_3d") for s in segs if s.get("centroid_3d")), None
-        )
-        last_c = next(
-            (s.get("centroid_3d") for s in reversed(segs) if s.get("centroid_3d")), None
-        )
         supported = [s for s in segs if s.get("centroid_3d")]
-        if len(supported) >= 2 and first_c and last_c:
+        usable = [s for s in supported if s.get("usable_for_displacement", True)]
+        first_c = usable[0]["centroid_3d"] if usable else None
+        last_c = usable[-1]["centroid_3d"] if usable else None
+        if len(usable) >= 2 and first_c and last_c:
             disp = round(
                 math.sqrt(
                     sum((float(a) - float(b)) ** 2 for a, b in zip(first_c, last_c))
@@ -483,6 +480,8 @@ def evaluate_object(
                 "max_area_px": ev["max_area_px"],
                 "peak_t": round(ev["peak_t"], 3),
                 "depth_frames": len(supported),
+                "displacement_frames": len(usable),
+                "displacement_interval_s": [usable[0]["t"], usable[-1]["t"]] if disp is not None else None,
                 "depth_interval_s": [supported[0]["t"], supported[-1]["t"]] if supported else None,
                 "displacement_vggt_units": disp,
                 "displacement_m": (
@@ -510,6 +509,8 @@ def evaluate_object(
                         "cloud_count": s.get("cloud_count", 0),
                         "support_ratio": s.get("support_ratio"),
                         "depth_method": s.get("depth_method"),
+                        **{k: s.get(k) for k in ("mask_source", "pose_t_s", "coverage",
+                           "mask_transfer_fraction", "interpolated_fraction", "usable_for_displacement")},
                         "keyframe_t_s": s.get("keyframe_t_s"),
                     }
                     for s in segs

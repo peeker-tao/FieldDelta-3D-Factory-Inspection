@@ -16,6 +16,7 @@ import {
   RefreshCw,
   ShieldCheck,
 } from 'lucide-react';
+import { EmbeddedDemo, useEmbeddedDemos } from './embed';
 
 const API = '';
 
@@ -257,6 +258,7 @@ type MotionEvent = {
   rpm_max?: number;
   rpm_median?: number;
   reason?: string;
+  displacement_interval_s?: number[] | null;
   displacement_vggt_units?: number | null;
   zone_name?: string;
   path_3d?: Array<Vec3 | null>;
@@ -1230,6 +1232,23 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
 // Workspace
 
 export function MotionWorkspace({ onToast }: { onToast: (message: string) => void }) {
+  const [factory,setFactory] = useState<'factory'|'iris'|null>(null);
+  const demos = useEmbeddedDemos();
+  if (factory) {
+    const available = demos?.[factory]?.available;
+    return <div style={{display:'flex',flexDirection:'column',height:'100%',minHeight:0}}>
+      <div className="motion-top-badges" style={{padding:'8px 16px'}}>
+        <button className="tool-button" onClick={()=>setFactory(null)}>← 返回真实视频标注</button>
+        {factory === 'iris' ? <span className="motion-badge">IRIS-v2 实扫 · 运输车模拟</span> : (available ? <a className="tool-button" href="/data/motion/factory/A01.zip" download>下载两期 RGB-D、相机参数与点云</a> : null)}
+        {available ? <a className="tool-button" href={"/data/motion/"+factory+"/index.html"} target="_blank" rel="noreferrer">全屏查看</a> : null}
+      </div>
+      <EmbeddedDemo name={factory} title={factory === 'iris' ? 'IRIS 运动标注' : '工厂多视角巡检'} frameStyle={{flex:1,minHeight:'65vh',height:'auto'}} />
+    </div>;
+  }
+  return <VideoWorkspace onToast={onToast} openFactory={()=>setFactory('factory')} openIris={()=>setFactory('iris')} />;
+}
+
+function VideoWorkspace({ onToast,openFactory,openIris }: { onToast: (message: string) => void; openFactory: ()=>void; openIris: ()=>void }) {
   const [cases, setCases] = useState<MotionCaseEntry[]>([]);
   const [casesNote, setCasesNote] = useState<string>('');
   const [listError, setListError] = useState<string>('');
@@ -1512,7 +1531,7 @@ export function MotionWorkspace({ onToast }: { onToast: (message: string) => voi
           </p>
         </div>
         <div className="motion-top-badges">
-          <span className="motion-badge real"><span />真实拍摄素材（非程序化合成）</span>
+          <button className="tool-button" style={{color:"#63f3c8",borderColor:"#2bb598"}} onClick={openIris}>IRIS 厂房 · 三机位回放</button><button className="tool-button" onClick={openFactory}>工厂多视角巡检 · 仿真</button><span className="motion-badge real"><span />真实拍摄素材（非程序化合成）</span>
           <span className="motion-badge">VGGT-1B · 相对尺度</span>
           {detail?.kind === 'object_movement' ? (
             <button className="tool-button" onClick={exportClouds} disabled={exporting || evalBusy}>
@@ -2076,7 +2095,7 @@ export function MotionWorkspace({ onToast }: { onToast: (message: string) => voi
                         <small>该段中位转速 {fmt(ev.rpm_median, 3)} rpm（范围 {fmt(ev.rpm_min, 3)} ~ {fmt(ev.rpm_max, 3)}）</small>
                       )}
                       {ev.max_area_px != null && (
-                        <small>最大面积 {ev.max_area_px} px²{ev.displacement_vggt_units != null ? ` · 3D 位移 ${fmt(ev.displacement_vggt_units, 3)}（VGGT 相对单位）` : ''}</small>
+                        <small>最大面积 {ev.max_area_px} px²{ev.displacement_vggt_units != null ? ` · 估计位移 ${fmt(ev.displacement_vggt_units, 3)}（相对单位）${ev.displacement_interval_s?.join('–') ?? ''} s` : ' · 位移证据不足'}</small>
                       )}
                       {ev.reason && <small>{ev.reason}</small>}
                     </button>

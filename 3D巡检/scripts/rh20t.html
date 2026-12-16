@@ -1,0 +1,91 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><title>RH20T · 机械臂运动标注</title><style>
+*{box-sizing:border-box}body{background:#08131c;color:#e3edf3;font:14px "Microsoft Yahei",sans-serif;margin:0;padding:16px}header,nav,.row{display:flex;align-items:center;gap:9px;flex-wrap:wrap}header{justify-content:space-between;margin-bottom:14px}h2,h3,p{margin:6px 0}small,p{color:#9cb4c5;line-height:1.65}b,em{color:#52e3bf;font-style:normal}button,a{border:1px solid #294453;background:#102635;color:#c7e3ec;border-radius:7px;padding:8px 12px;font:inherit;cursor:pointer;text-decoration:none}button.active,button:hover,a:hover{border-color:#41dcbd;color:#8bffdc;background:#103632}main{display:grid;grid-template-columns:minmax(0,1fr) 342px;gap:14px}section,aside{background:#0c1b26;border:1px solid #203743;border-radius:12px;padding:14px}#space{height:clamp(385px,57vh,950px);position:relative;background:radial-gradient(#163344,#081520);margin:12px 0;border-radius:8px;overflow:hidden}canvas{display:block}#legend{position:absolute;top:14px;left:14px;pointer-events:none}#tag{position:absolute;bottom:12px;left:12px;background:#07131ae6;padding:9px;border-radius:6px;pointer-events:none}#pics{display:grid;grid-template-columns:1fr 1fr;gap:10px}figure{margin:0;position:relative}figcaption{position:absolute;left:8px;top:6px;color:white;background:#081520cc;padding:4px}img{width:100%;height:clamp(125px,19vh,290px);object-fit:contain;background:black;cursor:zoom-in;border-radius:8px}select{background:#112937;color:white;border:1px solid #355261;padding:6px}article button{display:block;text-align:left;width:100%;margin:10px 0;padding:14px}strong{color:#ffb85e}article small{display:block;margin-top:5px}hr{border:0;border-top:1px solid #294453;margin:15px 0}#info{line-height:1.85}dialog{background:black;border:1px solid #41dcbd}dialog img{width:80vw;height:80vh;cursor:zoom-out}@media(max-width:890px){main{grid-template-columns:1fr}}@media print{body{background:white;color:black}nav,header .row{display:none}main{grid-template-columns:65% 35%}#space{height:330px}aside,section{background:white;color:black}small,p{color:#345}button{color:#123}}
+
+#space{height:clamp(350px,54vh,890px)}main{grid-template-columns:minmax(0,1fr) minmax(320px,28vw)}video{width:100%;aspect-ratio:16/9;border-radius:6px;background:black;display:block}#photos{display:flex;gap:7px;margin-top:10px}figure{width:25%}figure img{width:100%;height:auto}#text{position:absolute;pointer-events:none;color:#ffd381;background:#19170aeb;border:1px solid orange;padding:5px;border-radius:6px;transform:translate(-50%,-100%)}input{accent-color:#41dcbd;flex:1}nav{gap:6px}button{padding:7px 8px;font-size:12px}#live{font:15px monospace;color:#56e2bb}#line{margin:12px 0}#photos figcaption{font-size:11px}#cams{margin:9px 0}article button{padding:9px}#legend{background:#061319de;padding:6px 10px;border-radius:6px}@media(max-width:900px){main{grid-template-columns:1fr}}
+</style><header><div><b>FIELD / VISION　　RH20T　 /　CFG 06</b><h2>机械臂按钮工位　·　实拍重建</h2><small>7 路 RGB-D 融合　 /　10 Hz 时间对齐　 /　90 帧实测点云</small></div><button id="save">导出标注报告</button></header>
+<main><section><nav id="nav"></nav><div id="space"><div id="legend">橙色 动臂区域　·　绿色 腕部轨迹</div><div id="tag"></div><div id="text"></div></div>
+<div class="row" id="line"><button id="play">▶ 播放</button><input type="range" min="0" max="8.9" step="0.1" value="0"><span id="live"></span></div>
+<b>同步实拍帧 · 1.6 秒</b>　<small>静态参考，点击放大</small><div id="photos"></div></section>
+<aside><b>四机位实拍回放</b>　<small>同一时刻切换机位</small><nav id="cams"></nav><div style="position:relative;overflow:hidden"><video muted playsinline preload="auto" style="display:block;width:100%;height:auto;aspect-ratio:16/9"></video><div id="rect" style="position:absolute;pointer-events:none;border:2px solid #ffb731;box-shadow:0 0 2px #121210"><span style="position:absolute;bottom:100%;left:-2px;background:#ffb731;color:#161717;font:bold 11px monospace;padding:3px;white-space:nowrap">ARM-01</span></div></div><p id="state"></p><hr><b>机械臂 01　/　轨迹复核</b><article></article><p>腕部下降约 <span id="drop"></span> cm，随后回升。按钮触发状态未知。点击动作定位到实拍帧。</p><small>按本工位空间范围分层。侧视深度跟踪橙色腕壳，机位与目标时间相差最多 73 ms。“表面补全”根据同帧实测点估算局部遮挡面，可关闭核对。估算点不参与测量。<br><a style="color:#52d8be" href="https://rh20t.github.io/" target="_blank" rel="noopener">Fang 等 · RH20T-C</a> / scene 0001 · <a style="color:#52d8be" href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener">CC BY-SA 4.0</a> · 已裁剪、重采样及重建</small></aside></main><dialog onclick="this.close()"><img></dialog>
+<script type="importmap">IMPORTS</script><script type="module">
+import * as T from 'three';import {OrbitControls} from 'orbit';
+const data=DATASET,$=s=>document.querySelector(s),space=$('#space'),scene=new T.Scene(),camera=new T.PerspectiveCamera(45,1,.06,70),renderer=new T.WebGLRenderer({alpha:true,antialias:true,preserveDrawingBuffer:true});
+space.append(renderer.domElement);const ctl=new OrbitControls(camera,renderer.domElement);ctl.minDistance=.4;ctl.maxDistance=20;
+
+const frames=data.frames,video=$('video'),range=$('input'),events=data.events.map(([i,s])=>[i/10,s,'腕部相对高位下降 '+frames[i].drop+' mm']);
+$('#drop').textContent=(Math.max(...frames.map(f=>f.drop))/10).toFixed(1);
+const raw=data.bin.map(b=>{if(Uint8Array.fromBase64)return new DataView(Uint8Array.fromBase64(b).buffer);const s=atob(b),a=new Uint8Array(s.length);for(let i=0;i<s.length;i++)a[i]=s.charCodeAt(i);return new DataView(a.buffer)});
+delete data.bin;
+function points(n,size){
+ const g=new T.BufferGeometry();
+ for(const k of ['position','color'])g.setAttribute(k,new T.BufferAttribute(new Float32Array(n*3),3));
+ const obj=new T.Points(g,new T.PointsMaterial({vertexColors:true,size}));obj.material.onBeforeCompile=s=>{s.fragmentShader=s.fragmentShader.replace('#include <clipping_planes_fragment>','#include <clipping_planes_fragment>\n'+'if(length(gl_PointCoord-0.5)>0.5)discard;')};obj.frustumCulled=false;scene.add(obj);return obj;
+}
+const bg=points(data.fixed,.008),robot=points(Math.max(...frames.map(f=>f.count)),.015),extra=points(Math.max(...frames.map(f=>f.estimated_count)),.014);
+let surface=true,arm=true,angle=5,highlight=true,annot=true,cam=0,idx=-1;
+const lut=Array.from({length:256},(_,i)=>Math.pow(i/255,1.65));
+function setPoints(obj,v,start,n,lit){
+ const g=obj.geometry,{position:p,color:c}=g.attributes;
+ for(let i=0,j=start*9;i<n;i++,j+=9){
+ p.setXYZ(i,v.getInt16(j,true)/1000,v.getInt16(j+2,true)/1000,v.getInt16(j+4,true)/1000);
+ let r=lut[v.getUint8(j+6)],a=lut[v.getUint8(j+7)],b=lut[v.getUint8(j+8)];
+ if(lit)c.setXYZ(i,.36+.64*r,.085+.52*a,.012+.12*b);else c.setXYZ(i,r,a,b)
+ }
+ g.setDrawRange(0,n);p.needsUpdate=c.needsUpdate=true
+}
+setPoints(bg,raw[0],0,data.fixed,false);
+const cart=new T.Group(),track=new T.Group();scene.add(track);
+const box=new T.Box3Helper(new T.Box3(new T.Vector3(-.06,-.078,-.085),new T.Vector3(.142,.078,.085)),0xffae39);
+box.material.depthTest=false;box.renderOrder=4;track.add(box);
+const path=new T.Line(new T.BufferGeometry().setFromPoints(frames.map(({wrist:[x,y,z]})=>new T.Vector3(x,y,z))),new T.LineBasicMaterial({color:0x45f1bf,depthTest:false}));path.renderOrder=3;scene.add(path);
+function render(){
+ renderer.render(scene,camera);
+ const q=cart.position.clone().add(new T.Vector3(0,.125,0)).project(camera);
+ const label=$('#text');label.hidden=!annot||!arm||q.z>1||Math.abs(q.x)>.94||Math.abs(q.y)>.95;
+ label.style.left=(q.x+1)*50+'%';label.style.top=(1-q.y)*50+'%';
+}
+
+function tick(force=false){
+ const n=Math.min(89,Math.floor(video.currentTime*10+.001));if(n===idx&&!force)return;idx=n;
+ const f=frames[n];robot.visible=arm;setPoints(robot,raw[1],f.clean_offset,f.clean_count,highlight);
+ extra.visible=surface&&arm;if(extra.visible)setPoints(extra,raw[2],f.estimated_offset,f.estimated_count,highlight);cart.position.set(...f.wrist);track.position.copy(cart.position);path.geometry.setDrawRange(0,n+1);
+ const [x,y]=f.uv[cam],r=$('#rect');r.hidden=!annot||x<0||x>320||y<0||y>180;
+ Object.assign(r.style,{left:(x-15)/3.2+'%',top:(y-14)/1.8+'%',width:'9.375%',height:'15.56%'});
+ $('#text').textContent='腕部 · '+f.state;$('#tag').textContent='相对高位下降 '+f.drop+' mm　|　'+f.state+'　|　'+f.clean_count.toLocaleString()+' 实测动臂点'+(surface&&arm?'　+ '+f.estimated_count.toLocaleString()+' 估算点':'');
+ $('#state').textContent='机位 '+data.stations[cam].slice(-4)+'　·　第 '+(n+1)+' / 90 帧　·　'+f.state;
+ $('#live').textContent=f.t.toFixed(1)+' / 9.0 s';range.value=f.t;
+ document.querySelectorAll('article button').forEach((b,i)=>b.classList.toggle('active',i===events.findLastIndex(e=>e[0]<=f.t+.001)));
+ render()
+}
+const btns=[];
+function refresh(){
+ track.visible=path.visible=annot&&arm;
+ $('#legend').textContent=(highlight?'橙色 动臂区域':'实拍原色')+(annot?'　·　绿色 腕部轨迹':'')+(surface&&arm?'　·　含估算面':'　·　仅实测');
+ for(let [b,a] of btns)b.classList.toggle('active',a());tick(true)
+}
+function look(){
+ ctl.target.set(...(angle===0?[-.06,.32,-.19]:[.09,.31,-.14]));
+ camera.position.copy(ctl.target).addScaledVector(new T.Vector3(...[[.14,.23,1],[0,1,.0001],[0,.025,1],[-1,.16,0],[.56,.7,-1],[-.45,.36,1]][angle]).normalize(),angle===0?1.01:Math.max(1.42,2.12/camera.aspect));
+ camera.updateProjectionMatrix();ctl.update();refresh()
+}
+ctl.addEventListener('change',render);
+function btn(id,name,fn,active){let b=document.createElement('button');b.textContent=name;b.onclick=()=>{fn();refresh()};$(id).append(b);btns.push([b,active])}
+
+;['末端近景','俯视','正视','侧视','背面','工位全景'].forEach((s,i)=>btn('#nav',s,()=>{angle=i;look()},()=>angle===i));
+btn('#nav','表面补全',()=>surface=!surface,()=>surface);
+btn('#nav','运动高亮',()=>highlight=!highlight,()=>highlight);
+btn('#nav','固定点云',()=>bg.visible=!bg.visible,()=>bg.visible);btn('#nav','变化点云',()=>arm=!arm,()=>arm);btn('#nav','3D 标注',()=>annot=!annot,()=>annot);
+function select(i,t,go){
+ cam=i;video.pause();video.onloadedmetadata=()=>{video.currentTime=t;tick(true);if(go)video.play()};video.src='data:video/webm;base64,'+data.video[i];
+}
+;['全景','正面','斜侧','侧视'].forEach((s,i)=>btn('#cams',s,()=>select(i,frames[Math.max(idx,0)].t+.005,!video.paused),()=>cam===i));
+space.ondblclick=()=>{angle=angle===5?0:5;look()};
+events.forEach(([t,s,d])=>{let b=document.createElement('button');b.innerHTML='<strong>'+t.toFixed(2)+' s　'+s+'</strong><small>'+d+'</small>';b.onclick=()=>{video.pause();video.currentTime=t+.005;arm=annot=true;angle=0;look()};$('article').append(b)});
+$('#play').onclick=()=>{if(video.paused){if(video.ended)video.currentTime=0;video.play()}else video.pause()};
+video.onplay=()=>$('#play').textContent='Ⅱ 暂停';video.onpause=()=>$('#play').textContent='▶ 播放';range.oninput=()=>{video.pause();video.currentTime=+range.value+.005};video.onseeked=()=>tick(true);
+function animate(){tick();requestAnimationFrame(animate)}
+data.images.forEach((s,i)=>{const f=document.createElement('figure');f.innerHTML='<img src="data:image/jpeg;base64,'+s+'"><figcaption>'+data.stations[i].slice(-4)+'</figcaption>';$('#photos').append(f);f.onclick=()=>{$('dialog img').src=f.firstChild.src;$('dialog').showModal()}});
+$('#save').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({...data,bin:undefined,images:undefined,video:undefined,events_seconds:events},null,2)],{type:'application/json'}));a.download='RH20T-ARM-01.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)};
+new ResizeObserver(()=>{camera.aspect=space.clientWidth/space.clientHeight;renderer.setSize(space.clientWidth,space.clientHeight);look()}).observe(space);
+select(0,5.5,false);look();animate()
+</script></html>

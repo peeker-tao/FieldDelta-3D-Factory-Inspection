@@ -1,0 +1,60 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><title>A01 | 多视角点云巡检</title><style>
+*{box-sizing:border-box}body{background:#08131c;color:#e3edf3;font:14px "Microsoft Yahei",sans-serif;margin:0;padding:16px}header,nav,.row{display:flex;align-items:center;gap:9px;flex-wrap:wrap}header{justify-content:space-between;margin-bottom:14px}h2,h3,p{margin:6px 0}small,p{color:#9cb4c5;line-height:1.65}b,em{color:#52e3bf;font-style:normal}button,a{border:1px solid #294453;background:#102635;color:#c7e3ec;border-radius:7px;padding:8px 12px;font:inherit;cursor:pointer;text-decoration:none}button.active,button:hover,a:hover{border-color:#41dcbd;color:#8bffdc;background:#103632}main{display:grid;grid-template-columns:minmax(0,1fr) 342px;gap:14px}section,aside{background:#0c1b26;border:1px solid #203743;border-radius:12px;padding:14px}#space{height:clamp(385px,57vh,950px);position:relative;background:radial-gradient(#163344,#081520);margin:12px 0;border-radius:8px;overflow:hidden}canvas{display:block}#legend{position:absolute;top:14px;left:14px;pointer-events:none}#tag{position:absolute;bottom:12px;left:12px;background:#07131ae6;padding:9px;border-radius:6px;pointer-events:none}#pics{display:grid;grid-template-columns:1fr 1fr;gap:10px}figure{margin:0;position:relative}figcaption{position:absolute;left:8px;top:6px;color:white;background:#081520cc;padding:4px}img{width:100%;height:clamp(125px,19vh,290px);object-fit:contain;background:black;cursor:zoom-in;border-radius:8px}select{background:#112937;color:white;border:1px solid #355261;padding:6px}article button{display:block;text-align:left;width:100%;margin:10px 0;padding:14px}strong{color:#ffb85e}article small{display:block;margin-top:5px}hr{border:0;border-top:1px solid #294453;margin:15px 0}#info{line-height:1.85}dialog{background:black;border:1px solid #41dcbd}dialog img{width:80vw;height:80vh;cursor:zoom-out}@media(max-width:890px){main{grid-template-columns:1fr}}@media print{body{background:white;color:black}nav,header .row{display:none}main{grid-template-columns:65% 35%}#space{height:330px}aside,section{background:white;color:black}small,p{color:#345}button{color:#123}}
+</style><header><div><b>FIELD / VISION　·　A01　 /　仿真数据</b><h2>输送工位　多视角点云巡检</h2><small>基准与复检各 12 个机位　·　8 个环视 + 4 个高位　·　15 mm 体素　·　至少双视角支持</small></div><div class="row"><button id="save">导出巡检报告</button><button onclick="print()">打印 / PDF</button></div></header>
+<main><section><nav id="nav"></nav><div id="space"><div id="legend"></div><div id="tag"></div></div><div class="row" style="justify-content:space-between;margin-bottom:10px"><b>同机位图像对照</b><select id="view"></select><small>点击放大原图</small></div><div id="pics"></div></section>
+<aside><b>INSPECTION　/　变化清单</b><h2>3 项变化待复核</h2><p>点击一项定位，拖动旋转，滚轮缩放。</p><article></article><hr><div id="info"></div><hr><small>数据来自仿真 RGB-D 图像。按工位配色和区域识别指定物体，坐标单位为米，Y 轴向上。点云变化不能直接证明设备故障。</small></aside></main><dialog onclick="this.close()"><img></dialog>
+<script type="importmap">IMPORTS</script><script type="module">
+import * as T from 'three';import {OrbitControls} from 'orbit';
+const data=DATASET, $=s=>document.querySelector(s), space=$('#space'), scene=new T.Scene(), camera=new T.PerspectiveCamera(36,1,.02,100), renderer=new T.WebGLRenderer({alpha:true,antialias:true,preserveDrawingBuffer:true});
+space.append(renderer.domElement);const ctl=new OrbitControls(camera,renderer.domElement);ctl.minDistance=.4;ctl.maxDistance=24;
+const layers=[],boxes=[],colors=[0,0xffa52c,0xff5a72,0x54f6a8],names=['','移位','缺失','新增'];
+let mode=2,sel=0,angle=0,show=true;
+for(let t=0;t<2;t++){
+ const bytes=Uint8Array.from(atob(data.bin[t]),x=>x.charCodeAt(0)),v=new DataView(bytes.buffer);
+ const sets=Array.from({length:4},()=>({p:[],c:[]}));
+ for(let i=0;i<bytes.length;i+=10){
+ const s=sets[bytes[i+9]];for(let k=0;k<3;k++){s.p.push(v.getInt16(i+2*k,true)/1000);s.c.push((bytes[i+6+k]/255)**2.2)}}
+ sets.forEach(({p,c},id)=>{if(!p.length)return;let g=new T.BufferGeometry();
+ g.setAttribute('position',new T.Float32BufferAttribute(p,3));g.setAttribute('color',new T.Float32BufferAttribute(c,3));
+ let obj=new T.Points(g,new T.PointsMaterial({vertexColors:true,size:.043}));scene.add(obj);layers.push({obj,t,id})})
+}
+for(const e of data.events)e.bounds.forEach((bounds,t)=>{if(!bounds)return;
+ const box=new T.Box3(...bounds.map(a=>new T.Vector3(...a))).expandByScalar(.035),obj=new T.Box3Helper(box,colors[e.id]);obj.material.depthTest=false;obj.renderOrder=4;scene.add(obj);boxes.push({obj,t,id:e.id})});
+const m=data.events[0],p=new T.Vector3(...m.before),d=new T.Vector3(...m.delta);p.y=1.51;
+const arrow=new T.ArrowHelper(d.clone().normalize(),p,d.length(),colors[1],.13,.08);scene.add(arrow);
+const detail=e=>e.delta?'向右移动 '+Math.round(e.delta[0]*1000)+' mm':e.before?'原位置已空，复检未见防护板':'基准为空，复检出现箱体';
+function render(){renderer.render(scene,camera)}
+ctl.addEventListener('change',render);
+function look(){
+ let target=new T.Vector3(0,.65,0),dist=Math.max(9.7,12.4/camera.aspect);
+ if(sel){let e=data.events[sel-1];target.set(...(e.after||e.before));dist=Math.max(4,5/camera.aspect)}
+ ctl.target.copy(target);camera.position.copy(target).addScaledVector(new T.Vector3(...[[.68,.72,1],[0,1,.0001],[0,.08,1],[1,.06,0],[-.65,.5,-1]][angle]).normalize(),dist);ctl.update();render()
+}
+new ResizeObserver(()=>{camera.aspect=space.clientWidth/space.clientHeight;camera.updateProjectionMatrix();renderer.setSize(space.clientWidth,space.clientHeight);look()}).observe(space);
+const buttons=[];
+function button(text,fn,active){let b=document.createElement('button');b.textContent=text;b.onclick=()=>{fn();update();look()};$('#nav').append(b);buttons.push([b,active])}
+;['斜视','俯视','正视','侧视','背视'].forEach((s,i)=>button(s,()=>angle=i,()=>angle===i));
+;['基准','复检','变化对照'].forEach((s,i)=>button(s,()=>mode=i,()=>mode===i));
+button('固定层',()=>show=!show,()=>show);button('全景',()=>{sel=angle=0;show=true},()=>!sel);
+const coord=x=>x?'('+x.join(', ')+')':'未见';
+for(const e of data.events){let b=document.createElement('button');b.innerHTML='<strong style="color:#'+colors[e.id].toString(16)+'">0'+e.id+'　'+e.kind+'</strong>　'+e.name+'<small>'+e.zone+' · '+detail(e)+'</small>';b.onclick=()=>{sel=e.id;angle=0;mode=2;update();look()};$('article').append(b)}
+function update(){
+ for(const [b,a] of buttons)b.classList.toggle('active',a());
+ for(const {obj,t,id} of layers){
+ obj.visible=!!(id||show)&&(mode===2?(t===1||id>0):mode===t);
+ const mat=obj.material;mat.vertexColors=mode!==2||!id;mat.color.set(mode===2&&id?colors[id]:0xffffff);
+ mat.transparent=true;mat.depthWrite=true;mat.opacity=mode===2?(id?(t?.98:.32):.72):1;mat.needsUpdate=true}
+ for(const {obj,t,id} of boxes)obj.visible=(!sel||id===sel)&&(mode===2||mode===t);
+ arrow.visible=mode===2&&(!sel||sel===1);
+ const e=data.events[sel-1];document.querySelectorAll('article button').forEach((b,i)=>b.classList.toggle('active',sel===i+1));
+ $('#legend').textContent=mode===2?'橙色 移位　红色 缺失　绿色 新增':(mode?'复检':'基准')+' · 原始色彩';
+ $('#tag').textContent=e?e.name+'　'+detail(e):'基准 '+data.points[0].toLocaleString()+' 点　/　复检 '+data.points[1].toLocaleString()+' 点';
+ $('#info').innerHTML=e?'<b>'+e.zone+' · '+e.kind+'</b><p>'+e.action+'</p>基准中心 '+coord(e.before)+'<br>复检中心 '+coord(e.after)+'<br>物体点数 '+e.counts.join(' → ')+'<p>另一时期至少两个机位可确认原空间为空的点占 '+e.free_pct+'%。这项比例用于排查遮挡。</p>':'<b>先复核前侧防护板和通行区</b><p>变化对照中，浅色点显示原位置，实色点显示复检位置。切换基准与复检，可查看各期独立重建结果。</p>';
+ render()
+}
+for(let i=0;i<12;i++)$('#view').add(new Option((i<8?'环视 ':'高位 ')+(i%8+1),i));
+function pics(){$('#pics').innerHTML=['基准','复检'].map((s,t)=>'<figure><img src="data:image/png;base64,'+data.images[t][+$('#view').value]+'"><figcaption>'+s+'</figcaption></figure>').join('');document.querySelectorAll('figure img').forEach(img=>img.onclick=()=>{$('dialog img').src=img.src;$('dialog').showModal()})}
+$('#view').onchange=pics;pics();update();look();
+$('#save').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data.source+'\n\n'+data.events.map(e=>[e.name+' · '+e.kind+' · '+e.zone,detail(e),'基准中心 '+coord(e.before)+' → 复检中心 '+coord(e.after),e.action].join('\n')).join('\n\n')+'\n仿真配色与区域规则，仅供复核。'],{type:'text/plain;charset=utf-8'}));a.download='A01巡检报告.txt';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)};
+</script></html>
+

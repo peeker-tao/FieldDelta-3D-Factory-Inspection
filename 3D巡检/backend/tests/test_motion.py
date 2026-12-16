@@ -331,6 +331,19 @@ class MotionDemoTestCase(unittest.TestCase):
         self.assertTrue(events)
         self.assertTrue(all(e["displacement_vggt_units"] is None for e in events))
 
+    def test_mask_only_depth_cannot_establish_displacement(self):
+        case = md.load_case("object-test")
+        for sample in case["analysis"]["samples"]:
+            for obj in sample["objects"]:
+                obj["usable_for_displacement"] = False
+        events = md.evaluate_object(case, {})["events"]
+        self.assertTrue(events)
+        for event in events:
+            self.assertGreater(event["depth_frames"], 0)
+            self.assertEqual(event["displacement_frames"], 0)
+            self.assertIsNone(event["displacement_m"])
+            self.assertIsNone(event["displacement_interval_s"])
+
     def test_report_and_metric_displacement(self) -> None:
         detail = md.public_case_detail("object-test")
         self.assertTrue(detail["reconstruction"]["metric_calibration"]["available"])

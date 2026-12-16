@@ -93,23 +93,35 @@ def read_ply_xyz_rgb(path: Path) -> tuple[np.ndarray, np.ndarray]:
         if ptype not in PLY_TYPES:
             raise ValueError(f"不支持的 PLY 属性类型：{ptype}")
         fields.append((name, PLY_TYPES[ptype]))
-    data = np.memmap(path, dtype=np.dtype(fields), mode="r", offset=offset, shape=(count,))
+    data = np.memmap(
+        path, dtype=np.dtype(fields), mode="r", offset=offset, shape=(count,)
+    )
     names = set(data.dtype.names or ())
     for required in ("x", "y", "z", "red", "green", "blue"):
         if required not in names:
             raise ValueError(f"PLY 缺少属性 {required}：{path}")
     xyz = np.stack(
-        [np.asarray(data["x"], np.float64), np.asarray(data["y"], np.float64), np.asarray(data["z"], np.float64)],
+        [
+            np.asarray(data["x"], np.float64),
+            np.asarray(data["y"], np.float64),
+            np.asarray(data["z"], np.float64),
+        ],
         axis=1,
     )
     rgb = np.stack(
-        [np.asarray(data["red"], np.uint8), np.asarray(data["green"], np.uint8), np.asarray(data["blue"], np.uint8)],
+        [
+            np.asarray(data["red"], np.uint8),
+            np.asarray(data["green"], np.uint8),
+            np.asarray(data["blue"], np.uint8),
+        ],
         axis=1,
     )
     return xyz, rgb
 
 
-def write_binary_ply(path: Path, xyz: np.ndarray, rgb: np.ndarray, comment: str) -> None:
+def write_binary_ply(
+    path: Path, xyz: np.ndarray, rgb: np.ndarray, comment: str
+) -> None:
     data = np.empty(len(xyz), dtype=PLY_OUT_DTYPE)
     data["x"], data["y"], data["z"] = xyz[:, 0], xyz[:, 1], xyz[:, 2]
     data["red"], data["green"], data["blue"] = rgb[:, 0], rgb[:, 1], rgb[:, 2]
@@ -172,16 +184,22 @@ def similarity_from_poses(
     dv = np.asarray(distances_v, dtype=np.float64)
     dm = np.asarray(distances_m, dtype=np.float64)
     scale = float((dm * dv).sum() / max((dv * dv).sum(), 1e-12))
-    aligned = (scale * (R_g @ C_vggt.T)).T + (S_metric.mean(axis=0) - scale * (R_g @ C_vggt.mean(axis=0)))
+    aligned = (scale * (R_g @ C_vggt.T)).T + (
+        S_metric.mean(axis=0) - scale * (R_g @ C_vggt.mean(axis=0))
+    )
     center_residuals = np.linalg.norm(aligned - S_metric, axis=1)
     ratios = dm / np.maximum(dv, 1e-12)
     median_ratio = float(np.median(ratios)) if len(ratios) else float("nan")
     return {
         "pose_head_similarity_scale_m_per_unit": round(scale, 4),
-        "pose_head_center_rms_m": round(float(np.sqrt(np.mean(center_residuals**2))), 4),
+        "pose_head_center_rms_m": round(
+            float(np.sqrt(np.mean(center_residuals**2))), 4
+        ),
         "pose_head_angle_mean_error_deg": round(float(np.mean(angle_errors)), 3),
         "pose_head_ratio_relative_spread": (
-            round(float((ratios.max() - ratios.min()) / median_ratio), 4) if median_ratio > 0 else None
+            round(float((ratios.max() - ratios.min()) / median_ratio), 4)
+            if median_ratio > 0
+            else None
         ),
     }
 
@@ -251,7 +269,9 @@ def lidar_distance_stats(points: np.ndarray, lidar: np.ndarray) -> dict[str, Any
         out[f"within_{int(round(radius * 100))}cm"] = (
             round(float(near.mean()), 4) if len(points) else 0.0
         )
-    out["beyond_max_radius"] = round(float((~cumulative).mean()), 4) if len(points) else 0.0
+    out["beyond_max_radius"] = (
+        round(float((~cumulative).mean()), 4) if len(points) else 0.0
+    )
     return out
 
 
@@ -281,7 +301,9 @@ def load_batch(scene_dir: Path, stations: dict[str, dict[str, Any]]) -> dict[str
             "station": camera["station"],
         }
         metric_camera = g.build_metric_camera(crop, stations[camera["station"]])
-        R_metric = np.asarray(metric_camera["rotation_world_from_camera"], dtype=np.float64)
+        R_metric = np.asarray(
+            metric_camera["rotation_world_from_camera"], dtype=np.float64
+        )
         S_metric = np.asarray(metric_camera["position_iris_m"], dtype=np.float64)
         metric_rotations.append(R_metric)
         metric_centers.append(S_metric)
@@ -334,7 +356,12 @@ def unproject_view(
 ) -> np.ndarray:
     dep = view["depth"][ys, xs].astype(np.float64) * scale
     pixels = np.stack(
-        [xs.astype(np.float64), ys.astype(np.float64), np.ones(len(xs), dtype=np.float64)], axis=1
+        [
+            xs.astype(np.float64),
+            ys.astype(np.float64),
+            np.ones(len(xs), dtype=np.float64),
+        ],
+        axis=1,
     )
     cam_xyz = (pixels @ np.linalg.inv(view["K"]).T) * dep[:, None]
     return view["S"][None, :] + cam_xyz @ view["R"].T
@@ -357,7 +384,11 @@ def calibrate_view_scale(
         ys_s, xs_s = ys, xs
     dep = view["depth"][ys_s, xs_s].astype(np.float64)
     pixels = np.stack(
-        [xs_s.astype(np.float64), ys_s.astype(np.float64), np.ones(len(xs_s), dtype=np.float64)],
+        [
+            xs_s.astype(np.float64),
+            ys_s.astype(np.float64),
+            np.ones(len(xs_s), dtype=np.float64),
+        ],
         axis=1,
     )
     cam_xyz = (pixels @ np.linalg.inv(view["K"]).T) * dep[:, None]
@@ -389,7 +420,11 @@ def calibrate_view_scale(
         if value > best_score:
             best_score, best_scale = value, float(candidate)
     _, stats = score(best_scale)
-    return {"scale_m_per_vggt": round(best_scale, 5), "score": round(best_score, 4), **stats}
+    return {
+        "scale_m_per_vggt": round(best_scale, 5),
+        "score": round(best_score, 4),
+        **stats,
+    }
 
 
 def load_view_colors(view: dict[str, Any]) -> np.ndarray:
@@ -411,7 +446,9 @@ def load_view_colors(view: dict[str, Any]) -> np.ndarray:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="融合多批次 VGGT 深度为 Zone A 厂房场景")
+    parser = argparse.ArgumentParser(
+        description="融合多批次 VGGT 深度为 Zone A 厂房场景"
+    )
     parser.add_argument(
         "--batches",
         type=Path,
@@ -497,7 +534,9 @@ def main(argv: list[str] | None = None) -> None:
             batch_dirs.append(valve_raw)
     batch_dirs = [item for item in batch_dirs if item.is_dir()]
     if not batch_dirs:
-        raise SystemExit("没有找到批次场景目录，请先运行 scripts/reconstruct_vggt.py 生成批次")
+        raise SystemExit(
+            "没有找到批次场景目录，请先运行 scripts/reconstruct_vggt.py 生成批次"
+        )
 
     lidar_path = Path(args.lidar)
     if not lidar_path.is_file():
@@ -535,7 +574,9 @@ def main(argv: list[str] | None = None) -> None:
                 "batch": view["batch"],
                 "frame": view["index"],
                 "station": view["camera"].get("station"),
-                "hfov_deg": (view["camera"].get("crop_direction") or {}).get("hfov_deg"),
+                "hfov_deg": (view["camera"].get("crop_direction") or {}).get(
+                    "hfov_deg"
+                ),
                 "valid_pixels": int(len(xs)),
                 **calibration,
             }
@@ -562,7 +603,9 @@ def main(argv: list[str] | None = None) -> None:
                     "camera": view["camera"],
                     "preprocess": view["preprocess"],
                     "K": view["K"],
-                    "depth_m": (view["depth"] * calibration["scale_m_per_vggt"]).astype(np.float32),
+                    "depth_m": (view["depth"] * calibration["scale_m_per_vggt"]).astype(
+                        np.float32
+                    ),
                     "confidence": view["confidence"],
                     "R": view["R"],
                     "S": view["S"],
@@ -584,7 +627,9 @@ def main(argv: list[str] | None = None) -> None:
         pick = np.sort(rng.choice(len(pre_lidar_sample), 250_000, replace=False))
         pre_lidar_sample = pre_lidar_sample[pick]
     pre_fusion_stats = lidar_distance_stats(pre_lidar_sample, lidar_display)
-    print("原始点云到 LiDAR 距离分布：", json.dumps(pre_fusion_stats, ensure_ascii=False))
+    print(
+        "原始点云到 LiDAR 距离分布：", json.dumps(pre_fusion_stats, ensure_ascii=False)
+    )
 
     # Voxel fusion in display coordinates.
     coords = np.floor(points / args.voxel_m).astype(np.int64)
@@ -597,8 +642,12 @@ def main(argv: list[str] | None = None) -> None:
     sum_xyz = np.zeros((n_vox, 3), dtype=np.float64)
     sum_rgb = np.zeros((n_vox, 3), dtype=np.float64)
     for axis in range(3):
-        sum_xyz[:, axis] = np.bincount(inverse, weights=points[:, axis], minlength=n_vox) / counts
-        sum_rgb[:, axis] = np.bincount(inverse, weights=rgb[:, axis], minlength=n_vox) / counts
+        sum_xyz[:, axis] = (
+            np.bincount(inverse, weights=points[:, axis], minlength=n_vox) / counts
+        )
+        sum_rgb[:, axis] = (
+            np.bincount(inverse, weights=rgb[:, axis], minlength=n_vox) / counts
+        )
     diff = points - sum_xyz[inverse]
     dist = np.sqrt((diff * diff).sum(axis=1))
     spread = np.zeros(n_vox, dtype=np.float64)
@@ -653,7 +702,9 @@ def main(argv: list[str] | None = None) -> None:
         pick = np.sort(rng.choice(len(fused_sample), 250_000, replace=False))
         fused_sample = fused_sample[pick]
     post_fusion_stats = lidar_distance_stats(fused_sample, lidar_display)
-    print("融合点云到 LiDAR 距离分布：", json.dumps(post_fusion_stats, ensure_ascii=False))
+    print(
+        "融合点云到 LiDAR 距离分布：", json.dumps(post_fusion_stats, ensure_ascii=False)
+    )
     bbox_min = fused.min(axis=0).round(4).tolist() if len(fused) else None
     bbox_max = fused.max(axis=0).round(4).tolist() if len(fused) else None
     print(f"输出点云：{len(fused):,} 点，bbox {bbox_min} → {bbox_max}")
@@ -668,9 +719,14 @@ def main(argv: list[str] | None = None) -> None:
         "fused_points": int(len(fused)),
         "fused_bbox_display_m": {"min": bbox_min, "max": bbox_max},
         "fused_spread_median_mm": (
-            round(float(np.median(fused_spread) * 1000), 3) if len(fused_spread) else None
+            round(float(np.median(fused_spread) * 1000), 3)
+            if len(fused_spread)
+            else None
         ),
-        "lidar_distance": {"before_filter": pre_fusion_stats, "after_filter": post_fusion_stats},
+        "lidar_distance": {
+            "before_filter": pre_fusion_stats,
+            "after_filter": post_fusion_stats,
+        },
         "params": {
             "confidence_threshold": args.confidence_threshold,
             "min_view_quality": args.min_view_quality,
@@ -760,8 +816,13 @@ def main(argv: list[str] | None = None) -> None:
             valve_display[1] + 0.369,
             valve_display[2] - 2.546,
         ]
-        preset_position = [round(float(v), 4) for v in (args.camera_position or default_preset_position)]
-        preset_target = [round(float(v), 4) for v in (args.camera_target or valve_display)]
+        preset_position = [
+            round(float(v), 4)
+            for v in (args.camera_position or default_preset_position)
+        ]
+        preset_target = [
+            round(float(v), 4) for v in (args.camera_target or valve_display)
+        ]
         camera_preset = {
             "position": preset_position,
             "target": preset_target,
@@ -789,7 +850,12 @@ def main(argv: list[str] | None = None) -> None:
                     px = []
                     break
                 uvw = K @ cam
-                px.append([int(round(float(uvw[0] / uvw[2]))), int(round(float(uvw[1] / uvw[2]))) ])
+                px.append(
+                    [
+                        int(round(float(uvw[0] / uvw[2]))),
+                        int(round(float(uvw[1] / uvw[2]))),
+                    ]
+                )
             if len(px) == 2:
                 two_view_sample = {
                     "label": "阀门/红色立柱区域（站点 PANO_CHOP_1018 + PANO_CHOP_1019）",
@@ -840,13 +906,20 @@ def main(argv: list[str] | None = None) -> None:
             "confidence_threshold": args.confidence_threshold,
             "cameras": camera_records,
             "pixel_transforms": "pixel_transforms.json",
-            "depth_cache": (output_scene / "camera_depth_cache.npz").relative_to(ROOT).as_posix(),
+            "depth_cache": (output_scene / "camera_depth_cache.npz")
+            .relative_to(ROOT)
+            .as_posix(),
             "alignment": {
                 "camera_pose_source": "IRIS 站姿 + 全景裁切几何（iris2_geometry.build_metric_camera），未使用 VGGT 位姿头",
                 "depth_scale_calibration": "逐视角在 518×518 模型像素网格上用 VGGT 深度反投影，搜索使 LiDAR 参考一致率最高的标量尺度",
                 "pose_head_checks": pose_checks,
             },
-            "scale_calibration": {"per_view_scales": {f"{r['batch']}#{r['frame']}": r["scale_m_per_vggt"] for r in view_reports}},
+            "scale_calibration": {
+                "per_view_scales": {
+                    f"{r['batch']}#{r['frame']}": r["scale_m_per_vggt"]
+                    for r in view_reports
+                }
+            },
             "point_cloud_filter": {
                 "confidence_threshold": args.confidence_threshold,
                 "min_view_quality_within10cm": args.min_view_quality,
@@ -886,8 +959,12 @@ def main(argv: list[str] | None = None) -> None:
                 "units": "m",
                 "aligned": True,
                 "scale_calibrated": True,
-                "bbox_min_display_m": [round(float(v), 4) for v in lidar_display.min(axis=0)],
-                "bbox_max_display_m": [round(float(v), 4) for v in lidar_display.max(axis=0)],
+                "bbox_min_display_m": [
+                    round(float(v), 4) for v in lidar_display.min(axis=0)
+                ],
+                "bbox_max_display_m": [
+                    round(float(v), 4) for v in lidar_display.max(axis=0)
+                ],
                 "note": "LiDAR 与双视角相机在 IRIS 米制世界坐标下对齐；VGGT 多视角点云用同一坐标系并通过逐视角 LiDAR 尺度标定对齐，用于重建对照入口，默认巡检仍使用彩色 LiDAR 实扫。",
             },
             "localization_lidar": {
@@ -908,11 +985,18 @@ def main(argv: list[str] | None = None) -> None:
         )
         report_path = args.report or (output_scene / "plant_build_report.json")
         report_path.parent.mkdir(parents=True, exist_ok=True)
-        report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+        report_path.write_text(
+            json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
         print(f"已写入场景：{output_scene}")
         print(f"报告：{report_path}")
     else:
-        print(json.dumps({k: v for k, v in report.items() if k not in ("views",)}, ensure_ascii=False)[:1500])
+        print(
+            json.dumps(
+                {k: v for k, v in report.items() if k not in ("views",)},
+                ensure_ascii=False,
+            )[:1500]
+        )
 
 
 if __name__ == "__main__":
