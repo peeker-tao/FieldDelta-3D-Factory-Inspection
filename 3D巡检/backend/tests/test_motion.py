@@ -319,11 +319,21 @@ class MotionDemoTestCase(unittest.TestCase):
         self.assertEqual(rec["default_cloud_keyframe"], 0)
         self.assertEqual(rec["input_signature"], "abc123")
 
+    def test_min_duration_applies_to_multi_sample_tracks(self):
+        self.assertFalse(md.case_report("object-test", {"min_duration_s": 60})["events"])
+
+    def test_insufficient_depth_does_not_claim_zero_motion(self):
+        case = md.load_case("object-test")
+        for s in case["analysis"]["samples"][1:]:
+            for obj in s["objects"]:
+                obj["centroid_3d"] = None
+        events = md.evaluate_object(case, {"min_duration_s": 0})["events"]
+        self.assertTrue(events)
+        self.assertTrue(all(e["displacement_vggt_units"] is None for e in events))
+
     def test_report_and_metric_displacement(self) -> None:
         detail = md.public_case_detail("object-test")
-        self.assertTrue(
-            detail["reconstruction"]["metric_calibration"]["available"]
-        )
+        self.assertTrue(detail["reconstruction"]["metric_calibration"]["available"])
         events = detail["evaluation"]["events"]
         self.assertTrue(events)
         for ev in events:
@@ -338,9 +348,7 @@ class MotionDemoTestCase(unittest.TestCase):
         self.assertEqual(report["report_type"], "motion_inspection")
         self.assertEqual(report["case_id"], "object-test")
         self.assertTrue(report["events"])
-        self.assertTrue(
-            report["scale"]["metric_calibration"]["available"]
-        )
+        self.assertTrue(report["scale"]["metric_calibration"]["available"])
         self.assertNotIn("samples", report["reconstruction"]["dynamic"])
 
     def test_public_detail_exposes_scene_and_dynamic_clouds(self) -> None:

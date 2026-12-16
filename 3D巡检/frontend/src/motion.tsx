@@ -83,6 +83,9 @@ type ObjectItem = {
   bbox_px: number[];
   centroid_px: number[];
   area_px: number;
+  mask_transfer_fraction?: number;
+  interpolated_fraction?: number;
+  coverage?: number;
   in_zone: boolean;
   centroid_3d: Vec3 | null;
   points_3d?: Vec3[];
@@ -137,6 +140,7 @@ type MetricCalibration = {
 };
 
 type SceneCloudInfo = {
+  quality?: { support_ratio: number; review: boolean };
   available?: boolean;
   url?: string;
   points?: number;
@@ -146,6 +150,7 @@ type SceneCloudInfo = {
 };
 
 type GearCloudInfo = {
+  contributions?: Array<{index: number; retained: number}>;
   available?: boolean;
   url?: string;
   points?: number;
@@ -179,6 +184,7 @@ type Zone3D = {
 };
 
 type KeyframeMeta = {
+  extrinsics_camera_from_world?: number[][];
   index: number;
   t_s: number;
   frame_index: number;
@@ -196,6 +202,7 @@ type MotionCaseFile = {
   defaults?: Record<string, unknown>;
   declarations?: string[];
   analysis?: {
+    segmentation?: string;
     samples?: Array<GearSample | ObjectSample>;
     summary?: Record<string, unknown>;
     gear3d?: Gear3D;
@@ -253,6 +260,7 @@ type MotionEvent = {
   displacement_vggt_units?: number | null;
   zone_name?: string;
   path_3d?: Array<Vec3 | null>;
+  frames?: { t: number; centroid_3d: Vec3 | null }[];
 };
 
 type MotionEvaluation = {
@@ -350,7 +358,35 @@ type SceneData = {
   events: MotionEvent[];
 };
 
+type Look = 'iso' | 'front' | 'side' | 'top';
+const directions: Record<Look, [number,number,number]> = {
+  iso: [0.76, 0.44, 1], front: [0, 0, 1], side: [1, 0, 0], top: [0, 1, .001],
+};
+
+function cloudMaterial(dynamic: boolean, size: number, split: {value: number}, hasColor = true) {
+  const material = new THREE.PointsMaterial({
+    vertexColors: hasColor, size, sizeAttenuation: false, depthWrite: true,
+  });
+  material.customProgramCacheKey = () => dynamic ? 'moving-points' : 'fixed-points';
+  material.onBeforeCompile = shader => {
+    shader.uniforms.uSplit = split;
+    shader.fragmentShader = 'uniform float uSplit;\n' + shader.fragmentShader.replace(
+      '#include <color_fragment>', `
+        #include <color_fragment>
+        vec2 q=gl_PointCoord*2.0-1.0;
+        if(dot(q,q)>1.) discard;
+        float l=sqrt(max(0., dot(diffuseColor.rgb,vec3(.2126,.7152,.0722))));
+        vec3 tinted=${dynamic ? 'mix(vec3(.78,.072,.006),vec3(1.,.79,.19),clamp(l,0.,1.))' :
+           'mix(vec3(.009,.032,.055),vec3(.22,.60,.79),clamp(l,0.,1.))'};
+        diffuseColor.rgb = mix(diffuseColor.rgb, tinted*(1.-.14*dot(q,q)), uSplit);
+      `);
+  };
+  return material;
+}
+
 type MotionSceneHandle = {
+  look: (mode: Look) => void;
+  fromFrame: (kf: KeyframeMeta) => void;
   setTime: (t: number) => void;
   resetView: () => void;
 };
@@ -359,6 +395,9 @@ type MotionSceneProps = {
   detail: MotionCaseDetail | null;
   caseData: MotionCaseFile | null;
   evaluation: MotionEvaluation | null;
+  split: boolean;
+  orbit: boolean;
+  sideView: boolean;
   showCloud: boolean;
   showDynamic: boolean;
   showAnnotations: boolean;
@@ -369,7 +408,7 @@ type MotionSceneProps = {
 const ARC_SEGMENTS = 72;
 
 const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function MotionScene(
-  { detail, caseData, evaluation, showCloud, showDynamic, showAnnotations, resetKey, onCloudStatus },
+  { detail, caseData, evaluation, showCloud, showDynamic, showAnnotations, resetKey, onCloudStatus, split, orbit, sideView },
   ref,
 ) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -385,7 +424,15 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
   const homeRef = useRef<{ pos: THREE.Vector3; target: THREE.Vector3 } | null>(null);
   const timeRef = useRef(0);
   const dataRef = useRef<SceneData>({ kind: 'gear_rotation', samples: [], gear: null, zone3d: null, events: [] });
+  const splitUniform = useRef({value: 1});
+  const sideRef = useRef(sideView);
+  const gridRef = useRef<THREE.GridHelper | null>(null);
   const showAnnRef = useRef(showAnnotations);
+  useEffect(() => { splitUniform.current.value = split ? 1 : 0; }, [split]);
+  useEffect(() => { sideRef.current = sideView; }, [sideView]);
+  useEffect(() => {
+    if (controlsRef.current) controlsRef.current.autoRotate = orbit;
+  }, [orbit]);
   const showCloudRef = useRef(showCloud);
   const showDynRef = useRef(showDynamic);
   const gearRef = useRef<{
@@ -463,7 +510,7 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
         gearDyn.rotator.rotation.z = THREE.MathUtils.degToRad(angle - gearDyn.refAngleDeg);
       }
       if (label) {
-        const text = `齿轮组件点云 ${(gearDyn?.count ?? 0).toLocaleString()} pts · 随实测转角 ${angle.toFixed(1)}°（真实颜色）`;
+        const text = `齿轮组件点云 ${(gearDyn?.count ?? 0).toLocaleString()} pts · 随实测转角 ${angle.toFixed(1)}°（${splitUniform.current.value ? "高亮 · 可切真实颜色" : "真实颜色"}）`;
         if (label.textContent !== text) label.textContent = text;
         label.dataset.mode = 'gear';
         label.dataset.angle = angle.toFixed(2);
@@ -474,6 +521,9 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
     }
     const samples = data.samples as ObjectSample[];
     // Dynamic point cloud of the moving component at the current sample.
+    pathGroupRef.current?.children.forEach(line => {
+      line.visible = t >= line.userData.start && t <= line.userData.end;
+    });
     const objDyn = objDynRef.current;
     if (objDyn && objDyn.samples.length && objDyn.curGeom) {
       const metaIndex = nearestByTime(objDyn.samples, t).index;
@@ -484,7 +534,7 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
         objDyn.curGeom.setDrawRange(cur.offset, cur.count);
         if (box) {
           if (cur.bbox_min && cur.bbox_max) {
-            box.visible = showDynRef.current;
+            box.visible = showDynRef.current && showAnnRef.current;
             box.position.set(
               (cur.bbox_min[0] + cur.bbox_max[0]) / 2,
               (cur.bbox_min[1] + cur.bbox_max[1]) / 2,
@@ -503,7 +553,7 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
       if (label) {
         const cur = objDyn.samples[Math.max(objDyn.lastIndex, 0)];
         if (cur) {
-          const text = `变化点云 ${cur.count} pts · 当前 t=${cur.t.toFixed(2)}s · 移动组件整体区域（真实颜色）`;
+          const text = !cur.count ? "当前无可靠变化点云" : `变化点云 ${cur.count} pts · 当前 t=${cur.t.toFixed(2)}s · 运动区域（${splitUniform.current.value ? "高亮 · 可切真实颜色" : "真实颜色"}）`;
           if (label.textContent !== text) label.textContent = text;
           label.dataset.mode = 'object';
           label.dataset.index = String(objDyn.lastIndex);
@@ -536,6 +586,15 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
     host.appendChild(renderer.domElement);
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
+    controls.autoRotateSpeed = 1.1;
+    const sideCamera = new THREE.OrthographicCamera(-1,1,1,-1,.001,200);
+    const grid = new THREE.GridHelper(1, 20, 0x467484, 0x2f5264);
+    grid.material.transparent = true;
+    grid.material.opacity = .42;
+    grid.material.depthWrite = false;
+    grid.visible = false;
+    scene.add(grid);
+    gridRef.current = grid;
     controls.dampingFactor = 0.08;
     controls.target.set(0, 0, 0);
     controls.update();
@@ -551,6 +610,7 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
     root.add(cloudGroup);
     root.add(dynGroup);
     root.add(annGroup);
+    annGroup.visible = pathGroup.visible = showAnnRef.current;
     root.add(pathGroup);
     const changeBox = new THREE.LineSegments(
       new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1)),
@@ -584,11 +644,34 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
     const loop = () => {
       controls.update();
       updateTimeVisuals(timeRef.current);
+      const w = host.clientWidth, h = host.clientHeight;
+      renderer.setViewport(0, 0, w, h);
       renderer.render(scene, camera);
+      const home = homeRef.current;
+      if (sideRef.current && home && w >= 600) {
+        const sw = Math.round(Math.min(188,w*.22)), sh = Math.round(sw*.75);
+        const extent = home.pos.distanceTo(home.target)*.40;
+        sideCamera.left = -extent*sw/sh;
+        sideCamera.right = extent*sw/sh;
+        sideCamera.top = extent;
+        sideCamera.bottom = -extent;
+        sideCamera.position.copy(home.target);
+        sideCamera.position.x += extent*4;
+        sideCamera.lookAt(home.target);
+        sideCamera.updateProjectionMatrix();
+        renderer.setScissorTest(true);
+        renderer.setViewport(w-sw-16, 68, sw, sh);
+        renderer.setScissor(w-sw-16, 68, sw, sh);
+        const was = [annGroup.visible,pathGroup.visible,changeBox.visible,grid.visible];
+        annGroup.visible = pathGroup.visible = changeBox.visible = grid.visible = false;
+        renderer.render(scene,sideCamera);
+        [annGroup.visible,pathGroup.visible,changeBox.visible,grid.visible] = was;
+        renderer.setScissorTest(false);
+      }
       // Project the current change-annotation label into screen space.
       const label = labelRef.current;
       if (label) {
-        const pos = labelPosRef.current;
+        const pos = showAnnRef.current ? labelPosRef.current : null;
         if (pos && showDynRef.current) {
           const v = pos.clone().applyMatrix4(root.matrixWorld).project(camera);
           const w = host.clientWidth || 800;
@@ -608,6 +691,9 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
       cancelAnimationFrame(raf);
       observer.disconnect();
       controls.dispose();
+      grid.geometry.dispose();
+      grid.material.dispose();
+      gridRef.current = null;
       renderer.dispose();
       if (renderer.domElement.parentElement === host) host.removeChild(renderer.domElement);
       rendererRef.current = null;
@@ -627,6 +713,25 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
         timeRef.current = t;
         updateTimeVisuals(t);
       },
+      look: (mode: Look) => {
+        const cam = cameraRef.current, ctrl = controlsRef.current, home = homeRef.current;
+        if (!cam || !ctrl || !home) return;
+        ctrl.target.copy(home.target);
+        cam.position.copy(home.target).addScaledVector(new THREE.Vector3(...directions[mode]).normalize(),home.pos.distanceTo(home.target));
+        ctrl.update();
+      },
+      fromFrame: (kf: KeyframeMeta) => {
+        const E = kf.extrinsics_camera_from_world;
+        const cam = cameraRef.current, ctrl = controlsRef.current, home = homeRef.current;
+        if (!E || !cam || !ctrl || !home) return;
+        const T = new THREE.Matrix4().fromArray([...E.slice(0,3).flat(),0,0,0,1]).transpose().invert();
+        const p = new THREE.Vector3().setFromMatrixPosition(T);
+        const forward = new THREE.Vector3(0,0,1).transformDirection(T);
+        const flip = new THREE.Vector3(1,-1,-1);
+        cam.position.copy(p.multiply(flip));
+        ctrl.target.copy(cam.position).addScaledVector(forward.multiply(flip),cam.position.distanceTo(home.target));
+        ctrl.update();
+      },
       resetView: () => {
         const camera = cameraRef.current;
         const controls = controlsRef.current;
@@ -643,6 +748,8 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
   useEffect(() => {
     showAnnRef.current = showAnnotations;
     if (annGroupRef.current) annGroupRef.current.visible = showAnnotations;
+    if (objDynRef.current) objDynRef.current.lastIndex = -1;
+    currentSampleRef.current = -1;
     if (pathGroupRef.current) pathGroupRef.current.visible = showAnnotations;
     updateTimeVisuals(timeRef.current);
   }, [showAnnotations, updateTimeVisuals]);
@@ -704,13 +811,7 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
           }
           geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
         }
-        const material = new THREE.PointsMaterial({
-          size: 0.003,
-          vertexColors: true,
-          sizeAttenuation: true,
-          transparent: true,
-          opacity: 0.92,
-        });
+        const material = cloudMaterial(false, 2.15, splitUniform.current);
         // Replace the previous cloud only when the new one is ready (no blank flicker).
         while (cloudGroup.children.length) {
           const child = cloudGroup.children.pop() as THREE.Points;
@@ -720,7 +821,7 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
           else oldMat?.dispose();
         }
         const points = new THREE.Points(geometry, material);
-        points.visible = showCloudRef.current;
+        cloudGroup.visible = showCloudRef.current;
         cloudGroup.add(points);
         // Fit camera to reconstructed cloud bounds once per case; keyframe switches keep the view.
         if (!fittedRef.current) {
@@ -731,8 +832,14 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
           const radius = Math.max(sphere.radius, 0.12);
           // local (x, y, z) -> world (x, -y, -z) because root.rotation.x = PI
           const worldCenter = new THREE.Vector3(localCenter.x, -localCenter.y, -localCenter.z);
-          const dir = new THREE.Vector3(0.18, 0.1, 1.0).normalize();
-          const pos = worldCenter.clone().addScaledVector(dir, radius * 1.65);
+          const dir = new THREE.Vector3(...directions.iso).normalize();
+          const grid = gridRef.current;
+          if (grid) {
+            grid.position.set(worldCenter.x,-box.max.y-radius*.04,worldCenter.z);
+            grid.scale.setScalar(radius*2.65);
+            grid.visible = true;
+          }
+          const pos = worldCenter.clone().addScaledVector(dir, radius * 1.85);
           homeRef.current = { pos: pos.clone(), target: worldCenter.clone() };
           const camera = cameraRef.current;
           const controls = controlsRef.current;
@@ -826,14 +933,7 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
           group.matrixAutoUpdate = false;
           group.matrix.copy(new THREE.Matrix4().makeBasis(u, v, n).setPosition(c));
           const rotator = new THREE.Object3D();
-          const curMat = new THREE.PointsMaterial({
-            color: colorAttr ? 0xffffff : 0xff5a4d,
-            vertexColors: Boolean(colorAttr),
-            size: 0.0062,
-            sizeAttenuation: true,
-            transparent: true,
-            opacity: 0.98,
-          });
+          const curMat = cloudMaterial(true, 2.85, splitUniform.current, Boolean(colorAttr));
           const curPoints = new THREE.Points(localGeom, curMat);
           curPoints.frustumCulled = false;
           rotator.add(curPoints);
@@ -891,19 +991,14 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
           if (resColors && resColors.ok) {
             const rgb = new Uint8Array(await resColors.arrayBuffer());
             if (rgb.length >= arr.length) {
-              curGeom.setAttribute('color', new THREE.BufferAttribute(rgb, 3, true));
+              const lut = Array.from({length:256}, (_,v) => new THREE.Color().setRGB(v/255,0,0,THREE.SRGBColorSpace).r);
+              const linear = Float32Array.from(rgb, v => lut[v]);
+              curGeom.setAttribute('color', new THREE.BufferAttribute(linear, 3));
               hasColor = true;
             }
           }
           curGeom.setDrawRange(0, 0);
-          const curMat = new THREE.PointsMaterial({
-            color: hasColor ? 0xffffff : 0xff5a4d,
-            vertexColors: hasColor,
-            size: 0.0092,
-            sizeAttenuation: true,
-            transparent: true,
-            opacity: 0.99,
-          });
+          const curMat = cloudMaterial(true, 4.6, splitUniform.current, hasColor);
           const curPoints = new THREE.Points(curGeom, curMat);
           curPoints.frustumCulled = false;
           const holder = new THREE.Group();
@@ -1106,13 +1201,20 @@ const MotionScene = forwardRef<MotionSceneHandle, MotionSceneProps>(function Mot
     if (!evaluation || evaluation.kind !== 'object_movement') return;
     const events = evaluation.events || [];
     events.forEach((ev) => {
-      const pts = (ev.path_3d || []).filter((p): p is Vec3 => Array.isArray(p) && p.length === 3);
-      if (pts.length < 2) return;
-      const vecs = pts.map((p) => new THREE.Vector3(...p));
-      const line = new THREE.Line(
-        new THREE.BufferGeometry().setFromPoints(vecs),
-        new THREE.LineBasicMaterial({ color: 0xe879f9, transparent: true, opacity: 0.9 }),
+      const frames = ev.frames ?? [];
+      const segments: THREE.Vector3[] = [];
+      for (let i = 1; i < frames.length; i++) {
+        const prev = frames[i - 1], cur = frames[i];
+        if (!prev.centroid_3d || !cur.centroid_3d || cur.t - prev.t > 0.5) continue;
+        segments.push(new THREE.Vector3(...prev.centroid_3d), new THREE.Vector3(...cur.centroid_3d));
+      }
+      if (!segments.length) return;
+      const line = new THREE.LineSegments(
+        new THREE.BufferGeometry().setFromPoints(segments),
+        new THREE.LineBasicMaterial({ color: 0xe879f9, transparent: true, opacity: 0.55 }),
       );
+      line.userData = { start: ev.start_s, end: ev.end_s };
+      line.visible = timeRef.current >= ev.start_s && timeRef.current <= ev.end_s;
       pathGroup.add(line);
     });
   }, [evaluation]);
@@ -1145,7 +1247,10 @@ export function MotionWorkspace({ onToast }: { onToast: (message: string) => voi
   const [playing, setPlaying] = useState(false);
   const [showCloud, setShowCloud] = useState(true);
   const [showDynamic, setShowDynamic] = useState(true);
-  const [showAnnotations, setShowAnnotations] = useState(true);
+  const [showAnnotations, setShowAnnotations] = useState(false);
+  const [split, setSplit] = useState(true);
+  const [orbit, setOrbit] = useState(false);
+  const [sideView, setSideView] = useState(true);
   const [resetKey, setResetKey] = useState(0);
   const [cloudStatus, setCloudStatus] = useState<{ state: 'loading' | 'ready' | 'error'; message?: string }>({ state: 'loading' });
   const [zoomedEvidence, setZoomedEvidence] = useState<string>('');
@@ -1179,6 +1284,7 @@ export function MotionWorkspace({ onToast }: { onToast: (message: string) => voi
     if (!selectedId) return;
     let cancelled = false;
     setLoadingDetail(true);
+    setOrbit(false);
     setDetailError('');
     setEvalError('');
     setParams({});
@@ -1233,6 +1339,26 @@ export function MotionWorkspace({ onToast }: { onToast: (message: string) => voi
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
   }, []);
+
+  const [exporting, setExporting] = useState(false);
+  async function exportClouds() {
+    setExporting(true);
+    try {
+      const res = await fetch(API + '/api/motion/cases/' + encodeURIComponent(selectedId) + '/evidence.zip', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ params }),
+      });
+      if (!res.ok) throw new Error('导出失败，请检查点云文件与服务状态');
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(await res.blob());
+      link.download = selectedId + '-inspection.zip';
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '导出失败');
+    } finally {
+      setExporting(false);
+    }
+  }
 
   // Debounced rule re-evaluation whenever parameters change.
   useEffect(() => {
@@ -1388,7 +1514,11 @@ export function MotionWorkspace({ onToast }: { onToast: (message: string) => voi
         <div className="motion-top-badges">
           <span className="motion-badge real"><span />真实拍摄素材（非程序化合成）</span>
           <span className="motion-badge">VGGT-1B · 相对尺度</span>
-          <span className="motion-badge">测量时间轴 = 视频时间轴</span>
+          {detail?.kind === 'object_movement' ? (
+            <button className="tool-button" onClick={exportClouds} disabled={exporting || evalBusy}>
+              {exporting ? '正在打包…' : '导出点云与报告 ZIP'}
+            </button>
+          ) : <span className="motion-badge">测量时间轴 = 视频时间轴</span>}
           <button className="tool-button" onClick={() => void loadCases()} title="重新加载用例列表">
             <RefreshCw size={14} />刷新用例
           </button>
@@ -1469,10 +1599,22 @@ export function MotionWorkspace({ onToast }: { onToast: (message: string) => voi
                   <div><small>关键帧 / 点云</small><b>{detail.reconstruction?.keyframes ?? '—'} 帧 · {(detail.reconstruction?.cloud_points ?? 0).toLocaleString()} pts</b></div>
                   <div><small>尺度状态</small><b>{detail.reconstruction?.scale_status ?? '相对尺度（未标定）'}</b></div>
                   <div><small>坐标系</small><b>{detail.reconstruction?.coordinate_system ?? 'VGGT 场景坐标（相对尺度）'}</b></div>
-                  <div><small>点云来源帧</small><b>{detail.reconstruction?.cloud_frames?.join(', ') ?? '0'}</b></div>
+                  <div><small>固定点云来源</small><b>{detail.reconstruction?.scene_cloud?.keyframes} 帧联合重建</b></div>
+                  {detail.reconstruction?.scene_cloud?.quality && (
+                    <div><small>跨帧深度一致率 · 非检出率</small>
+                      <b>{(detail.reconstruction.scene_cloud.quality.support_ratio * 100).toFixed(1)}%
+                        {detail.reconstruction.scene_cloud.quality.review ? ' · 深度支持不足，建议补拍' : ' · 需人工复核'}</b>
+                    </div>
+                  )}
+                  {detail.kind === 'object_movement' && <div>
+                    <small>关键帧跟踪估深 · 弱证据仅保留二维事件</small>
+                    <button className="banner-action" disabled={exporting || evalBusy} onClick={exportClouds}>
+                      {exporting ? '正在打包…' : '导出场景、事件点云与报告'}
+                    </button>
+                  </div>}
                   <div><small>场景点云（多关键帧合并）</small><b>{detail.reconstruction?.scene_cloud?.available ? `${(detail.reconstruction.scene_cloud.points ?? 0).toLocaleString()} pts · ${detail.reconstruction.scene_cloud.keyframes ?? detail.reconstruction?.keyframes ?? '—'} 关键帧合并（已剔除运动组件区域）` : '—'}</b></div>
                   {detail.kind === 'gear_rotation' ? (
-                    <div><small>变化点云（齿轮组件）</small><b>{detail.reconstruction?.gear_cloud?.available ? `${(detail.reconstruction.gear_cloud.points ?? 0).toLocaleString()} pts · 重建组件真实颜色随实测转角绕拟合轴转动（参考 t=${fmt(detail.reconstruction.gear_cloud.reference_t_s, 2)} s）` : '—'}</b></div>
+                    <div><small>变化点云（齿轮组件）</small><b>{detail.reconstruction?.gear_cloud?.available ? `${(detail.reconstruction.gear_cloud.points ?? 0).toLocaleString()} pts · ${detail.reconstruction.gear_cloud.contributions?.filter(v=>v.retained > 0).length ?? 1} 帧融合 · 随画面转角绕拟合轴转动（参考 t=${fmt(detail.reconstruction.gear_cloud.reference_t_s, 2)} s）` : '—'}</b></div>
                   ) : (
                     <div><small>变化点云（移动组件整体区域）</small><b>{dynamicInfo?.available ? `${dynamicSamples.length} 个采样 · 共 ${(dynamicInfo.total_points ?? 0).toLocaleString()} pts（每采样 ≤ ${dynamicInfo.max_points_per_sample ?? '—'}，真实颜色，旧位置不保留）` : '—'}</b></div>
                   )}
@@ -1507,6 +1649,22 @@ export function MotionWorkspace({ onToast }: { onToast: (message: string) => voi
         </aside>
 
         <section className="motion-main">
+          <div className="motion-viewbar">
+            <b>观察视角</b>
+            {([['iso','斜视'],['front','正视'],['side','侧视'],['top','俯视']] as const).map(([mode,label]) =>
+              <button key={mode} data-look={mode} onClick={() => {setOrbit(false); sceneRef.current?.look(mode);}}>{label}</button>
+            )}
+            <button className={orbit ? 'on' : ''} data-look="orbit" onClick={() => setOrbit(!orbit)}>{orbit ? '暂停环绕' : '自动环绕'}</button>
+            <button className={sideView ? 'on' : ''} data-look="inset" onClick={() => setSideView(!sideView)}>侧视小窗</button>
+            <button className={split ? 'on' : ''} data-look="colors" onClick={() => setSplit(!split)}>{split ? '分色显示' : '真实颜色'}</button>
+            <select aria-label="从原始关键帧视角观察" value="" onChange={e => {
+              const kf = caseData?.reconstruction?.keyframes_meta?.find(k=>String(k.index)===e.target.value);
+              if (kf) { setOrbit(false); seekTo(kf.t_s); sceneRef.current?.fromFrame(kf); }
+            }}>
+              <option disabled value="">采集视角</option>
+              {caseData?.reconstruction?.keyframes_meta?.map(k=><option key={k.index} value={k.index}>KF{k.index+1} · {k.t_s} s</option>)}
+            </select>
+          </div>
           <div className="motion-stage">
             {detail && (
               <MotionScene
@@ -1514,6 +1672,9 @@ export function MotionWorkspace({ onToast }: { onToast: (message: string) => voi
                 detail={detail}
                 caseData={caseData}
                 evaluation={evaluation}
+                split={split}
+                orbit={orbit}
+                sideView={sideView}
                 showCloud={showCloud}
                 showDynamic={showDynamic}
                 showAnnotations={showAnnotations}
@@ -1533,13 +1694,12 @@ export function MotionWorkspace({ onToast }: { onToast: (message: string) => voi
             {detail && (
               <>
                 <div className="scene-overlay scene-top-left">
-                  <span className="view-pill"><Eye size={13} /> {kindLabel} · 3D 重建与运动标注</span>
-                  <span className="coord-pill">{detail.reconstruction?.scale_status ?? '相对尺度'}</span>
+                  <span className="view-pill">{kindLabel} · {detail.reconstruction?.scene_cloud?.keyframes} 帧融合 · {detail.reconstruction?.metric_calibration?.available ? '参考标定' : '相对尺度'}</span>
                 </div>
                 <div className="scene-overlay scene-top-right">
                   <div className="motion-toggle-row">
                     <button className={`layer-button ${showCloud ? 'active' : ''}`} data-layer="scene" onClick={() => setShowCloud((v) => !v)}>
-                      {showCloud ? <Eye size={13} /> : <EyeOff size={13} />} 场景点云
+                      {showCloud ? <Eye size={13} /> : <EyeOff size={13} />} 固定点云
                     </button>
                     <button className={`layer-button ${showDynamic ? 'active' : ''}`} data-layer="dynamic" onClick={() => setShowDynamic((v) => !v)}>
                       {showDynamic ? <Eye size={13} /> : <EyeOff size={13} />} 变化点云
@@ -1547,7 +1707,7 @@ export function MotionWorkspace({ onToast }: { onToast: (message: string) => voi
                     <button className={`layer-button ${showAnnotations ? 'active' : ''}`} onClick={() => setShowAnnotations((v) => !v)}>
                       {showAnnotations ? <Eye size={13} /> : <EyeOff size={13} />} 3D 标注
                     </button>
-                    <button className="layer-button" onClick={() => setResetKey((v) => v + 1)}>
+                    <button className="layer-button" onClick={() => { setOrbit(false); setResetKey((v) => v + 1); }}>
                       <RefreshCw size={13} /> 重置视角
                     </button>
                   </div>
@@ -1580,7 +1740,9 @@ export function MotionWorkspace({ onToast }: { onToast: (message: string) => voi
                         残差运动 {fmt(currentObjectSample?.motion_px, 2)} px
                       </span>
                       <span className="motion-live-chip">
-                        相机位移补偿 {fmt(currentObjectSample?.camera_motion_px, 2)} px
+                        {caseData?.analysis?.segmentation === 'sam2_prompt' && currentObjectSample?.objects?.length
+                          ? '轮廓辅助占比 ' + currentObjectSample.objects.map(o => o.coverage ? Math.round(100*((o.mask_transfer_fraction ?? 0)+(o.interpolated_fraction ?? 0))/o.coverage)+'%' : '仅二维').join(' / ')
+                          : '相机位移补偿 ' + fmt(currentObjectSample?.camera_motion_px, 2) + ' px'}
                       </span>
                       <span className="motion-live-chip">
                         区内移动目标 {currentObjectSample ? (currentObjectSample.objects || []).filter((o) => o.in_zone).length : 0} / {currentObjectSample?.objects?.length ?? 0}
@@ -1594,7 +1756,7 @@ export function MotionWorkspace({ onToast }: { onToast: (message: string) => voi
                       data-dyn-points={detail.reconstruction?.gear_cloud?.points ?? 0}
                       data-dyn-angle={fmt(currentGearSample?.angle_deg, 1)}
                     >
-                      变化点云：齿轮组件 {(detail.reconstruction?.gear_cloud?.points ?? 0).toLocaleString()} pts · 随实测转角 {fmt(currentGearSample?.angle_deg, 1)}°（真实颜色）
+                      变化点云：齿轮组件 {(detail.reconstruction?.gear_cloud?.points ?? 0).toLocaleString()} pts · 随实测转角 {fmt(currentGearSample?.angle_deg, 1)}°（{split ? "橙色高亮" : "真实颜色"}）
                     </span>
                   ) : (
                     <span
@@ -1604,25 +1766,17 @@ export function MotionWorkspace({ onToast }: { onToast: (message: string) => voi
                       data-dyn-points={currentDynamicSample?.count ?? 0}
                       data-dyn-t={fmt(currentDynamicSample?.t, 2)}
                     >
-                      变化点云：移动组件 {currentDynamicSample?.count ?? 0} pts · t={fmt(currentDynamicSample?.t, 2)} s（整体区域·真实颜色·旧位置已移除）
+                      变化点云：移动组件 {currentDynamicSample?.count ?? 0} pts · t={fmt(currentDynamicSample?.t, 2)} s（{split ? "橙色高亮" : "真实颜色"}·旧位置已移除）
                     </span>
                   )}
                 </div>
                 <div className="scene-overlay motion-legend">
-                  {detail.kind === 'gear_rotation' ? (
-                    <>
-                      <span><i className="legend-dot" style={{ background: '#9ca3af' }} />VGGT 场景点云（5 关键帧合并，已剔除齿轮区域）</span>
-                      <span><i className="legend-dot" style={{ background: '#ff5a4d' }} />齿轮组件点云（真实颜色，随实测转角转动）</span>
-                      <span><i className="legend-dot" style={{ background: '#4ade80' }} />拟合齿轮平面 / 圆环（VGGT）</span>
-                    </>
-                  ) : (
-                    <>
-                      <span><i className="legend-dot" style={{ background: '#9ca3af' }} />VGGT 场景点云（5 关键帧合并，已剔除运动组件区域）</span>
-                      <span><i className="legend-dot" style={{ background: '#ff5a4d' }} />变化点云：移动组件当前整体区域（真实颜色，旧位置不保留）</span>
-                      <span><i className="legend-dot" style={{ background: '#4ade80' }} />监测区 3D 包围盒（VGGT 反投影）</span>
-                    </>
-                  )}
+                  {split ? <>
+                    <span style={{opacity: showCloud ? 1 : .4}}><i className="legend-dot" style={{background:'#83d5ff'}}/>固定点云 · {(detail.reconstruction?.scene_cloud?.points ?? 0).toLocaleString()} 点</span>
+                    <span style={{opacity: showDynamic ? 1 : .4}}><i className="legend-dot" style={{background:'#ff9e38'}}/>变化点云 · {detail.kind==='gear_rotation' ? '齿轮组件' : caseData?.analysis?.segmentation === 'sam2_prompt' ? '逐帧跟踪 · 深度估计' : '运动区域'}</span>
+                  </> : <span>真实颜色 · 拖动旋转，滚轮缩放</span>}
                 </div>
+                {sideView && <button className="motion-inset" onClick={()=>{setOrbit(false);sceneRef.current?.look('side')}} title="切换至侧视图">正交侧视 · 深度</button>}
               </>
             )}
           </div>
@@ -1851,7 +2005,7 @@ export function MotionWorkspace({ onToast }: { onToast: (message: string) => voi
                       <input
                         type="range"
                         min={0}
-                        max={5000}
+                        max={Math.max(5000, ...objectSamples.flatMap(s => (s.objects ?? []).map(o => Math.ceil((o.area_px + 1)/50)*50)))}
                         step={50}
                         value={param('min_area_px', 0)}
                         onChange={(event) => updateParam('min_area_px', Number(event.target.value))}

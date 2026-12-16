@@ -375,11 +375,10 @@ class OccupancyPipelineTests(unittest.TestCase):
         self.assertTrue(occ["need_rescan"])
         self.assertNotEqual(occ["registration"]["quality"], "ok")
         self.assertTrue(any("需重扫" in reason for reason in occ["reasons"]))
-        # Any detected regions remain reviewable with pending/retake guidance.
-        for region in result["regions"]:
-            if region.get("occupancy_candidate"):
-                self.assertTrue(region["pending_review"])
-                self.assertEqual(region["recommended_review"], "需补拍")
+        self.assertEqual(result["regions"], [])
+        self.assertEqual(result["summary"]["movement_hints"], [])
+        self.assertEqual(result["summary"]["candidate_count"], 0)
+        self.assertIn(b"element vertex 0\n", (ROOT / result["changes_ply_path"]).read_bytes())
 
     def test_control_point_failure_marks_registration_failed(self) -> None:
         far_points = [

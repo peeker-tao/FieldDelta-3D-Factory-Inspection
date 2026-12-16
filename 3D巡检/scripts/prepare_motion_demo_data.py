@@ -67,6 +67,11 @@ CASES: list[dict] = [
         "subtitle": "Old Clock Gears Rotating（Mixkit #30674，真实拍摄）",
         "source_key": "mixkit_30674",
         "video_file": "mixkit_30674.mp4",
+        # Reference-image segmentation measured on Mixkit 30674, frame at 10.01 s.
+        # These outlines only select observed RGB-D points, never generate geometry.
+        "component_mask": {"center": [357, 193], "rim": [138, 152], "tips": 169,
+                           "spokes": 5, "spoke_width": 39, "hub": 49,
+                           "bore": 21, "holes": [[276,195],[333,115],[424,144],[425,243],[336,275]]},
         "roi": {"center_px": [360, 180], "radius_px": 172, "name": "主齿轮工作区"},
         "keyframe_times_s": [1.2, 5.6, 10.0, 14.3, 18.6],
         "sample_step_s": 0.25,
@@ -92,7 +97,7 @@ CASES: list[dict] = [
             "rect_px": [40, 10, 620, 240],
             "note": "车床操作面板按钮/旋钮区域（图像矩形），3D 区域由 VGGT 点云在该矩形内反投影得到",
         },
-        "keyframe_times_s": [0.3, 2.7, 5.2, 7.6, 9.6],
+        "keyframe_times_s": [0.2, 1.2, 2.2, 3.2, 4.2, 5.2, 6.2, 7.2, 8.2, 9.2],
         "sample_step_s": 0.2,
         "flow_scale": 0.5,
         "defaults": {
@@ -116,7 +121,7 @@ CASES: list[dict] = [
             "rect_px": [140, 80, 460, 350],
             "note": "传送带中部监测区（图像矩形），3D 区域由 VGGT 点云反投影得到",
         },
-        "keyframe_times_s": [0.4, 2.1, 4.2, 6.0, 7.8],
+        "keyframe_times_s": [0.4, 1.2, 2.0, 2.8, 3.6, 4.4, 5.2, 6.0, 6.8, 7.6],
         "sample_step_s": 0.2,
         "flow_scale": 0.5,
         "defaults": {
@@ -353,6 +358,9 @@ def ensure_vggt_case(
         raise SystemExit(f"{case['id']}: 关键帧不足 2 张")
 
     signature = vggt_input_signature(video_path, keyframes, frames_dir)
+    weights = case.get("_weights")
+    if weights:
+        signature = hashlib.sha256((signature + case["_weight_hash"]).encode()).hexdigest()
     cache_ok = False
     cache_reason = "missing"
     if (
@@ -396,6 +404,8 @@ def ensure_vggt_case(
             "--input-signature",
             signature,
         ]
+        if weights:
+            cmd.extend(["--weights", str(weights)])
         why = "强制重跑" if force else cache_reason
         print(
             f"[vggt] {case['id']} 运行 VGGT：{len(keyframes)} 关键帧（{why}；CPU，约 30-60 s）…",
@@ -483,9 +493,7 @@ def nearest_keyframe(keyframes: list[dict], t_s: float) -> dict:
     return min(keyframes, key=lambda k: abs(k["t_s"] - t_s))
 
 
-def calibrate_metric(
-    case: dict, keyframes: list[dict], cache: dict
-) -> dict:
+def calibrate_metric(case: dict, keyframes: list[dict], cache: dict) -> dict:
     """Optional metric calibration: known length between two pixels on a keyframe."""
     ref = case.get("metric_reference")
     if not isinstance(ref, dict):
@@ -495,7 +503,10 @@ def calibrate_metric(
         p2 = [float(x) for x in ref["p2_px"]]
         distance_m = float(ref["distance_m"])
     except (KeyError, TypeError, ValueError):
-        return {"available": False, "note": "标定参考格式不正确（需 p1_px/p2_px/distance_m）"}
+        return {
+            "available": False,
+            "note": "标定参考格式不正确（需 p1_px/p2_px/distance_m）",
+        }
     if not (np.isfinite(distance_m) and distance_m > 0):
         return {"available": False, "note": "标定长度必须为正数"}
     kf_ref = ref.get("keyframe_index")
@@ -638,6 +649,32 @@ def unproject_plane_batch(
     return unproject_world_batch(d, u, v, kf)
 
 
+def observed_gear(world, gear, reference, spec):
+    """Separate the fitted component from the surrounding plates in the reference view."""
+    mask = gear_disc_mask(world, gear, 1.15, .50)
+    if not spec:
+        return mask
+    E, K = np.asarray(reference["extrinsics_camera_from_world"]), np.asarray(reference["intrinsics"])
+    tr = reference["transform"]
+    cam = world @ E[:, :3].T + E[:, 3]
+    uv = (cam @ K.T)[:, :2] / np.maximum(cam[:, 2:3], 1e-8)
+    x, y = ((uv - [tr["pad_left"], tr["pad_top"]]) / [tr["scale_x"], tr["scale_y"]]).T
+    dx, dy = x - spec["center"][0], y - spec["center"][1]
+    rho = np.hypot(dx,dy)
+    step = 2*np.pi/spec["spokes"]
+    angle = (np.arctan2(dy,dx)-np.pi+step/2) % step - step/2
+    inner, outer = spec["rim"]
+    spoke = (np.abs(np.sin(angle))*rho <= spec["spoke_width"]/2) & (rho < inner)
+    hub = rho <= spec["hub"]
+    # Use image-space tooth sectors at the observed outer edge.
+    tooth = np.cos(30*np.arctan2(dy,dx)) > .26
+    rim = (rho >= inner) & ((rho <= outer) | (tooth & (rho <= spec["tips"])))
+    mask &= (spoke | hub | rim) & (rho > spec["bore"])
+    for hx,hy in spec["holes"]:
+        mask &= (x-hx)**2 + (y-hy)**2 > 10**2
+    return mask
+
+
 def build_gear_component(
     case: dict, case_dir: Path, keyframes: list[dict], cache: dict, gear3d: dict
 ) -> dict:
@@ -649,45 +686,43 @@ def build_gear_component(
         (k for k in keyframes if int(k["index"]) == mid_index),
         keyframes[len(keyframes) // 2],
     )
-    img = cv2.imread(str(case_dir / kf["image"]))
-    if img is None:
-        return {"available": False}
-    h, w = img.shape[:2]
-    roi = case["roi"]
-    cx, cy = float(roi["center_px"][0]), float(roi["center_px"][1])
-    radius_px = float(roi["radius_px"])
-    out_pts = []
-    out_cols = []
-    for offset in range(2):
-        us = np.arange(offset, w, 2, dtype=np.float64)
-        vs = np.arange(offset, h, 2, dtype=np.float64)
-        uu, vv = np.meshgrid(us, vs)
-        uu = uu.ravel()
-        vv = vv.ravel()
-        inside_roi = ((uu - cx) ** 2 + (vv - cy) ** 2) <= radius_px * radius_px
-        if not inside_roi.any():
+    out_pts, out_cols, contributions = [], [], []
+    # All keyframes are registered in one VGGT frame. The case-specific mask
+    # selects only measured points that project to the annotated component.
+    for view in sorted(keyframes, key=lambda v: abs(v["index"]-mid_index)):
+        img = cv2.imread(str(case_dir / view["image"]))
+        if img is None:
             continue
-        uu = uu[inside_roi]
-        vv = vv[inside_roi]
-        d, c = _lookup_depth_batch(cache, kf, uu, vv)
-        ok = np.isfinite(d) & (d > 0) & np.isfinite(c) & (c >= 1.0)
-        if not ok.any():
+        ys, xs = np.indices(img.shape[:2])
+        u,v = xs.ravel(),ys.ravel()
+        d, c = _lookup_depth_batch(cache,view,u,v)
+        ok = np.isfinite(d) & (d>0) & np.isfinite(c) & (c>1.001)
+        u,v = u[ok],v[ok]
+        world = unproject_world_batch(d[ok],u,v,view)
+        mask = observed_gear(world,gear3d,kf,case.get("component_mask"))
+        if not mask.any():
             continue
-        uu, vv, d = uu[ok], vv[ok], d[ok]
-        world = unproject_world_batch(d, uu, vv, kf)
-        mask = gear_disc_mask(world, gear3d, 1.15, 0.5)
-        if mask.any():
-            out_pts.append(world[mask])
-            out_cols.append(img[vv[mask].astype(int), uu[mask].astype(int)][:, ::-1])
+        selected = world[mask]
+        votes = depth_support(selected,keyframes,view,cache)
+        keep = votes >= min(2,len(keyframes)-1)
+        if not keep.any():
+            continue
+        out_pts.append(selected[keep])
+        out_cols.append(img[v[mask][keep],u[mask][keep],::-1])
+        contributions.append({"index": int(view["index"]), "observed": int(keep.sum())})
     if not out_pts:
         return {"available": False}
     pts = np.concatenate(out_pts).astype(np.float32)
     cols = np.concatenate(out_cols).astype(np.uint8)
-    voxel = max(float(gear3d["ring_radius"]) * 0.003, 1e-5)
-    pts, cols = voxel_downsample(pts, cols, voxel)
-    if len(pts) > 45000:
-        sel = np.linspace(0, len(pts) - 1, 45000).astype(np.int64)
-        pts, cols = pts[sel], cols[sel]
+    voxel = max(float(gear3d["ring_radius"]) * .009, 1e-5)
+    keys = np.floor(pts/voxel).astype(np.int32)
+    indices = np.unique(keys, axis=0, return_index=True)[1]
+    if len(indices)>85000:
+        indices = indices[np.linspace(0,len(indices)-1,85000,dtype=int)]
+    starts = np.cumsum([0]+[v["observed"] for v in contributions])
+    for i, view in enumerate(contributions):
+        view["retained"] = int(((indices>=starts[i]) & (indices<starts[i+1])).sum())
+    pts, cols = pts[indices],cols[indices]
     out = case_dir / "cloud_gear.ply"
     write_ply_ascii(out, pts, cols, "VGGT-1B gear component cloud (relative scale)")
     lo = np.percentile(pts, 2, axis=0)
@@ -697,12 +732,36 @@ def build_gear_component(
         "available": True,
         "url": f"/data/motion/cases/{case['id']}/{out.name}",
         "points": int(len(pts)),
+        "contributions": contributions,
+        "mask_method": "参考图手工标注轮缘与轮辐范围" if case.get("component_mask") else "拟合圆盘",
         "reference_keyframe_index": int(kf["index"]),
         "reference_t_s": float(kf["t_s"]),
         "bbox_min": [round(float(x), 5) for x in lo],
         "bbox_max": [round(float(x), 5) for x in hi],
-        "note": "齿轮组件 3D 点云（中间关键帧 VGGT 深度反投影，按拟合齿轮平面/圆环筛选）；随时间按实测光流转角绕拟合轴转动；相对尺度",
+        "note": "齿轮组件 3D 点云（多帧 VGGT 深度反投影，按部件区域与跨帧深度一致性筛选）；随时间按实测光流转角绕拟合轴转动；相对尺度",
     }
+
+
+def depth_support(world, keyframes, current, cache, masks=None):
+    """Check static surfaces against other views, in each camera's depth units."""
+    support = np.zeros(len(world), dtype=np.int32)
+    for other in keyframes:
+        if other["index"] == current["index"]:
+            continue
+        E = np.asarray(other["extrinsics_camera_from_world"])
+        K = np.asarray(other["intrinsics"])
+        cam = world @ E[:, :3].T + E[:, 3]
+        z = cam[:, 2]
+        tr = other["transform"]
+        u, v = ((cam @ K.T)[:, :2] / np.maximum(z[:, None], 1e-8)).T
+        u = (u - tr["pad_left"]) / tr["scale_x"]
+        v = (v - tr["pad_top"]) / tr["scale_y"]
+        d, c = _lookup_depth_batch(cache, other, u, v)
+        inside = (u >= 0) & (v >= 0) & (u < tr["original_width"]) & (v < tr["original_height"])
+        if masks is not None:
+            inside &= ~sample_mask(masks[other["index"]], u, v)
+        support += inside & (z > 0) & (c > 1.001) & (np.abs(z - d) <= 0.03 * z)
+    return support
 
 
 def build_scene_cloud(
@@ -711,18 +770,19 @@ def build_scene_cloud(
     keyframes: list[dict],
     cache: dict,
     exclude_fn,
-    max_points: int = 260_000,
+    max_points: int = 260_000, masks=None,
 ) -> dict:
     """Merge all keyframe VGGT clouds into one scene cloud (dynamic component excluded)."""
     pts_all: list[np.ndarray] = []
     cols_all: list[np.ndarray] = []
+    eligible = supported = 0
     for kf in keyframes:
         img = cv2.imread(str(case_dir / kf["image"]))
         if img is None:
             continue
         h, w = img.shape[:2]
-        us = np.arange(1, w, 2, dtype=np.float64)
-        vs = np.arange(1, h, 2, dtype=np.float64)
+        us = np.arange(0, w, 1, dtype=np.float64)
+        vs = np.arange(0, h, 1, dtype=np.float64)
         uu, vv = np.meshgrid(us, vs)
         uu = uu.ravel()
         vv = vv.ravel()
@@ -733,7 +793,11 @@ def build_scene_cloud(
         uu, vv, d = uu[ok], vv[ok], d[ok]
         world = unproject_world_batch(d, uu, vv, kf)
         exclude = exclude_fn(kf, world, np.stack([uu, vv], axis=1))
-        keep = ~exclude
+        eligible += int((~exclude).sum())
+        votes = depth_support(world, keyframes, kf, cache, masks)
+        consistent = (votes >= min(2, len(keyframes) - 1)) & (c[ok] > 1.001)
+        supported += int((consistent & ~exclude).sum())
+        keep = ~exclude & consistent
         if keep.any():
             pts_all.append(world[keep].astype(np.float32))
             cols_all.append(
@@ -761,6 +825,14 @@ def build_scene_cloud(
         "url": f"/data/motion/cases/{case['id']}/{out.name}",
         "points": int(len(pts)),
         "keyframes": len(keyframes),
+        "quality": {
+            "input_static_points": eligible,
+            "supported_points": supported,
+            "support_ratio": round(supported / max(1, eligible), 4),
+            "other_views_required": min(2, len(keyframes) - 1),
+            "relative_depth_tolerance": 0.03,
+            "review": len(keyframes) < 3 or supported < 0.6 * eligible,
+        },
         "voxel_units": round(voxel, 5),
         "scene_bounds": {
             "min": [round(float(x), 5) for x in lo],
@@ -950,6 +1022,55 @@ def fit_gear_3d(roi: dict, case: dict, keyframes: list[dict], cache: dict) -> di
 # Object movement analysis
 
 
+def load_tracks(folder, video, info):
+    path = folder / "tracked_masks.npz"
+    if not path.exists():
+        return None
+    with np.load(path, allow_pickle=False) as data:
+        if str(data["sha256"]) != hashlib.sha256(video.read_bytes()).hexdigest():
+            return None
+        masks = data["masks"]
+    if masks.shape != (info["frame_count"], info["height"], info["width"]) or masks.dtype != np.uint8:
+        raise ValueError("逐帧掩膜与视频尺寸不一致")
+    return masks
+
+
+def track_components(labels, min_area):
+    result = []
+    for label in np.unique(labels):
+        if not label:
+            continue
+        y, x = np.where(labels == label)
+        if len(x) >= min_area:
+            result.append(dict(mask_index=int(label), area_px=len(x),
+                               bbox_px=[int(x.min()), int(y.min()), int(x.max()+1), int(y.max()+1)],
+                               centroid_px=[round(float(x.mean()), 1), round(float(y.mean()), 1)]))
+    return result
+
+
+def sample_mask(mask, u, v):
+    h, w = mask.shape
+    return mask[np.rint(v).astype(int).clip(0, h-1), np.rint(u).astype(int).clip(0, w-1)]
+
+
+def extend_depth(region, x, y, depth, good, radius=8):
+    """Fill short gaps within one connected foreground component. Never borrow background."""
+    if good.sum() < 12:
+        return 0
+    missing = np.ones(region.shape, np.uint8)
+    missing[y[good], x[good]] = 0
+    distance, nearest = cv2.distanceTransformWithLabels(
+        missing, cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)
+    _, parts = cv2.connectedComponents(region.astype(np.uint8))
+    index = np.zeros(int(nearest.max())+1, dtype=int)
+    index[nearest[y[good], x[good]]] = np.flatnonzero(good)
+    src = index[nearest[y, x]]
+    fill = ~good & (distance[y, x] <= radius) & (parts[y, x] == parts[y[src], x[src]])
+    depth[fill] = depth[src[fill]]
+    good[fill] = True
+    return int(fill.sum())
+
+
 def analyze_objects(
     video_path: Path, case: dict, keyframes: list[dict], cache: dict, case_dir: Path
 ) -> dict:
@@ -974,8 +1095,18 @@ def analyze_objects(
     dyn_cols_chunks: list[np.ndarray] = []
     dyn_samples: list[dict] = []
     dyn_offset = 0
-    # per-track object depth anchor (keyframe index, camera depth) recorded when the sample aligns with the keyframe
-    track_depth_anchor: dict[int, tuple[int, float]] = {}
+    tracked = load_tracks(case_dir, video_path, info)
+    limit = 16000 if tracked is not None else MAX_DYN_POINTS_PER_SAMPLE
+    flow_masks = {}
+    templates = {}
+    if tracked is not None:
+        for key in keyframes:
+            layer = tracked[key["frame_index"]]
+            for target in track_components(layer, min_area):
+                tid = target["mask_index"]
+                rect = np.array(target["bbox_px"])
+                templates.setdefault(tid, []).append((key, rect, target["area_px"]))
+    gray_keys = {k["index"]: cv2.imread(str(case_dir / k["image"]), 0) for k in keyframes}
     idx = 0
     while idx + step_frames < n:
         frame = read_frame(cap, idx)
@@ -1030,7 +1161,7 @@ def analyze_objects(
         else:
             res_x = flow[..., 0]
             res_y = flow[..., 1]
-        mag = np.sqrt(res_x**2 + res_y**2) / scale * (flow_dt_frames / fps) / 0.12
+        mag = np.sqrt(res_x**2 + res_y**2) / scale * 0.12 / (flow_dt_frames / fps)
         # resize magnitude to original resolution for mask/bbox clarity
         mag_big = cv2.resize(mag, (width, height), interpolation=cv2.INTER_LINEAR)
         mask = (mag_big >= flow_thresh).astype(np.uint8) * 255
@@ -1067,11 +1198,16 @@ def analyze_objects(
             )
         comps.sort(key=lambda c: -c["area_px"])
         comps = comps[:6]
+        if tracked is not None:
+            labels = tracked[idx]
+            comps = track_components(labels, min_area)
+        else:
+            flow_masks[idx] = (mask > 0)
         kf = nearest_keyframe(keyframes, t_s)
         objects = []
         sample_dyn_pts: list[np.ndarray] = []
         sample_dyn_cols: list[np.ndarray] = []
-        share = max(320, MAX_DYN_POINTS_PER_SAMPLE // max(len(comps), 1))
+        share = max(320, limit // max(len(comps), 1))
         for comp in comps:
             cx_p, cy_p = comp["centroid_px"]
             in_zone = (zx0 <= cx_p <= zx1) and (zy0 <= cy_p <= zy1)
@@ -1086,6 +1222,17 @@ def analyze_objects(
                 if d < best_dist:
                     best_dist = d
                     best_id = tid
+            if tracked is not None:
+                best_id = comp["mask_index"]
+                tracks.setdefault(best_id, {"samples": []})
+                box = np.array(comp["bbox_px"])
+                size = box[2:] - box[:2]
+                def cost(item):
+                    key, rect, area = item
+                    shape = np.abs(np.log((rect[2:]-rect[:2]) / size)).sum()
+                    return shape + .25*abs(np.log(area / comp["area_px"])) + .12*abs(t_s-key["t_s"])
+                if best_id in templates:
+                    kf, target_box, _ = min(templates[best_id], key=cost)
             if best_id is None:
                 best_id = next_track_id
                 next_track_id += 1
@@ -1102,40 +1249,62 @@ def analyze_objects(
             ys, xs = np.where(region)
             if len(xs) == 0:
                 xs, ys = np.array([int(round(cx_p))]), np.array([int(round(cy_p))])
-            if len(xs) > share:
-                pick = np.linspace(0, len(xs) - 1, share).astype(np.int64)
+            if len(xs) > 5 * share:
+                pick = np.linspace(0, len(xs) - 1, 5 * share).astype(np.int64)
                 xs_s, ys_s = xs[pick], ys[pick]
             else:
                 xs_s, ys_s = xs, ys
-            # object depth plane: use the keyframe depth where the component silhouette aligns
-            # with the keyframe, then propagate that camera depth to the whole track interval.
-            d_kf, c_kf = _lookup_depth_batch(
-                cache, kf, xs_s.astype(np.float64), ys_s.astype(np.float64)
-            )
-            ok_d = np.isfinite(d_kf) & (d_kf > 0) & np.isfinite(c_kf) & (c_kf >= 0.3)
-            d_kf_med = float(np.median(d_kf[ok_d])) if ok_d.any() else None
-            anchor = track_depth_anchor.get(best_id)
-            if abs(t_s - float(kf["t_s"])) <= 0.35 and d_kf_med is not None:
-                track_depth_anchor[best_id] = (int(kf["index"]), d_kf_med)
-                anchor = track_depth_anchor[best_id]
-            if anchor is not None and anchor[0] == int(kf["index"]):
-                depth_plane = float(anchor[1])
-            elif d_kf_med is not None:
-                depth_plane = float(d_kf_med)
-            elif anchor is not None:
-                depth_plane = float(anchor[1])
-            else:
-                depth_plane = None
-            if depth_plane is None or not np.isfinite(depth_plane) or depth_plane <= 0:
-                arr = np.zeros((0, 3), dtype=np.float64)
-                cols = np.zeros((0, 3), dtype=np.uint8)
-            else:
-                arr = unproject_plane_batch(
-                    xs_s.astype(np.float64), ys_s.astype(np.float64), depth_plane, kf
-                )
-                cols = frame[ys_s, xs_s][:, ::-1]
-                finite = np.isfinite(arr).all(axis=1)
-                arr, cols = arr[finite], cols[finite]
+            # Transfer depth only along reversible image correspondences.
+            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            ref = gray_keys[kf["index"]]
+            xy = np.column_stack((xs_s, ys_s)).astype(np.float32)
+            prior = None
+            if best_id in templates:
+                ratio = (target_box[2:] - target_box[:2]) / size
+                prior = np.float32(target_box[:2] + (xy-box[:2])*ratio)
+            mapped, forward, error = cv2.calcOpticalFlowPyrLK(
+                gray, ref, xy, None if prior is None else prior.copy(),
+                flags=0 if prior is None else cv2.OPTFLOW_USE_INITIAL_FLOW)
+            back, reverse, _ = cv2.calcOpticalFlowPyrLK(
+                ref, gray, mapped, xy.copy(), flags=cv2.OPTFLOW_USE_INITIAL_FLOW)
+            d, conf = _lookup_depth_batch(cache, kf, *mapped.T)
+            good = (forward.ravel() == 1) & (reverse.ravel() == 1)
+            good &= (np.linalg.norm(back - xy, axis=1) <= 1.5) & (error.ravel() < 20)
+            good &= (mapped >= 0).all(axis=1) & (mapped < [width, height]).all(axis=1)
+            good &= np.isfinite(d) & (d > 0) & np.isfinite(conf) & (conf > 1.001)
+            if tracked is not None:
+                good &= sample_mask(tracked[kf["frame_index"]], *mapped.T) == best_id
+            if good.any():
+                median = np.median(d[good])
+                mad = np.median(np.abs(d[good] - median))
+                good &= np.abs(d - median) <= max(0.025 * median, 4.5 * mad)
+            if good.sum() < 12:
+                good[:] = False
+            supported_ratio = float(good.mean())
+            transferred = 0
+            if prior is not None and np.all((ratio >= .52) & (ratio <= 1.92)):
+                # Approximate depth for low-texture areas, using only this instance.
+                target = tracked[kf["frame_index"]] == best_id
+                interior = cv2.erode(target.astype(np.uint8), np.ones((5,5),np.uint8))
+                match = sample_mask(interior, *prior.T) > 0
+                estimated, confidence = _lookup_depth_batch(cache, kf, *prior.T)
+                match &= np.isfinite(estimated) & (estimated > 0) & (confidence > 1.001)
+                if match.mean() > .45:
+                    center = np.median(estimated[match])
+                    spread = np.median(np.abs(estimated[match]-center))
+                    valid = np.abs(estimated-center) <= max(.025*center, 4.5*spread)
+                    add = match & valid & ~good
+                    d[add] = estimated[add]
+                    good |= add
+                    transferred = int(add.sum())
+            filled = extend_depth(region, xs_s, ys_s, d, good) if tracked is not None else 0
+            if good.sum() > share:
+                accepted = np.flatnonzero(good)
+                good[:] = False
+                good[accepted[np.linspace(0, len(accepted) - 1, share, dtype=int)]] = True
+            arr = unproject_world_batch(d[good], xs_s[good], ys_s[good], kf)
+            cols = frame[ys_s[good], xs_s[good]][:, ::-1]
+            depth_mean = float(np.median(d[good])) if good.any() else float("nan")
             if len(arr):
                 sample_dyn_pts.append(arr.astype(np.float32))
                 sample_dyn_cols.append(cols.astype(np.uint8))
@@ -1149,13 +1318,20 @@ def analyze_objects(
                 bmin = np.array([np.nan] * 3)
                 bmax = np.array([np.nan] * 3)
                 pts_vis = np.zeros((0, 3))
-            depth_mean = depth_plane if depth_plane is not None else float("nan")
             obj = {
                 "track_id": best_id,
                 "bbox_px": comp["bbox_px"],
                 "centroid_px": comp["centroid_px"],
                 "area_px": comp["area_px"],
                 "in_zone": bool(in_zone),
+                "cloud_offset": dyn_offset + sum(map(len, sample_dyn_pts)) - len(arr),
+                "cloud_count": len(arr),
+                "support_ratio": round(supported_ratio, 4),
+                "mask_transfer_fraction": round(transferred / len(xs_s), 4),
+                "coverage": round((supported_ratio + (filled+transferred)/len(xs_s)), 4),
+                "interpolated_fraction": round(filled / len(xs_s), 4),
+                "mask_source": "sam2_prompt" if tracked is not None else "flow",
+                "depth_method": ("mask_guided_estimate" if transferred else "tracked_keyframe_estimate") if len(arr) else "2d_only",
                 "keyframe_t_s": kf["t_s"],
                 "depth": round(depth_mean, 4) if np.isfinite(depth_mean) else None,
                 "centroid_3d": (
@@ -1186,12 +1362,14 @@ def analyze_objects(
                 "objects": objects,
             }
         )
+        if not sample_dyn_pts:
+            dyn_samples.append({"t": round(t_s, 3), "offset": dyn_offset, "count": 0, "components": 0})
         if sample_dyn_pts:
             arr_dyn = np.concatenate(sample_dyn_pts).astype(np.float32)
             cols_dyn = np.concatenate(sample_dyn_cols).astype(np.uint8)
-            if len(arr_dyn) > MAX_DYN_POINTS_PER_SAMPLE:
+            if len(arr_dyn) > limit:
                 sel = np.linspace(
-                    0, len(arr_dyn) - 1, MAX_DYN_POINTS_PER_SAMPLE
+                    0, len(arr_dyn) - 1, limit
                 ).astype(np.int64)
                 arr_dyn, cols_dyn = arr_dyn[sel], cols_dyn[sel]
             dyn_chunks.append(arr_dyn)
@@ -1230,11 +1408,22 @@ def analyze_objects(
             "colors_url": f"/data/motion/cases/{case['id']}/{rgb_path.name}",
             "color_format": "rgb24",
             "total_points": int(len(buffer)),
-            "max_points_per_sample": MAX_DYN_POINTS_PER_SAMPLE,
+            "max_points_per_sample": limit,
             "samples": dyn_samples,
-            "note": "每个采样时刻移动组件的密集 3D 区域点云（当前帧运动掩膜整块像素，按最近 VGGT 关键帧上的对象深度平面反投影到同一世界坐标，RGB 为当前帧真实颜色）；随视频时间替换显示内容（不保留旧位置）；VGGT 相对尺度",
+            "note": "每个采样时刻移动组件的密集 3D 区域点云（前景轮廓内双向光流匹配关键帧深度，弱纹理处按同一目标轮廓估计关键帧深度，连通区内最多补 8 像素缺口，按最近相机位姿估计，弱证据仅保留二维检测，RGB 为当前帧真实颜色）；随视频时间替换显示内容（不保留旧位置）；VGGT 相对尺度",
         }
     # zone 3D bounding box from reconstructed points within the image zone rect
+    exclusion = {}
+    for k in keyframes:
+        index = k["frame_index"]
+        if tracked is not None:
+            fg = tracked[index] > 0
+        else:
+            fg = np.zeros((height, width), bool)
+            for i, flow_mask in flow_masks.items():
+                if abs(i-index) <= step_frames:
+                    fg |= flow_mask
+        exclusion[k["index"]] = cv2.dilate(fg.astype(np.uint8), np.ones((7,7),np.uint8)) > 0
     zone_3d = fit_zone_3d(zone, case, keyframes, cache)
     # default events
     events = evaluate_object_events(samples, defaults, zone["name"])
@@ -1260,6 +1449,8 @@ def analyze_objects(
     return {
         "samples": samples,
         "summary": summary,
+        "_exclusion": exclusion,
+        "segmentation": "sam2_prompt" if tracked is not None else "flow",
         "zone_3d": zone_3d,
         "events": events,
         "dynamic": dynamic,
@@ -1310,10 +1501,10 @@ def evaluate_object_events(
         ev = active.pop(tid)
         dur = ev["end_s"] - ev["start_s"]
         segments = ev["segments"]
-        if dur < min_dur - 1e-9 and len(segments) < 2:
+        if dur < min_dur - 1e-9:
             return
-        first = segments[0]["centroid_3d"]
-        last = segments[-1]["centroid_3d"]
+        supported = [s["centroid_3d"] for s in segments if s["centroid_3d"]]
+        first, last = (supported[0], supported[-1]) if len(supported) >= 2 else (None, None)
         disp = None
         if first and last:
             disp = round(float(np.linalg.norm(np.array(last) - np.array(first))), 4)
@@ -1590,7 +1781,7 @@ def build_case(case: dict, sources: dict, reuse_vggt: bool = True) -> dict:
         raise SystemExit(f"缺少真实视频：{src_video}")
     video_dst = case_dir / "video.mp4"
     # All selected sources are H.264/MP4-compatible; copy for browser playback.
-    if not video_dst.exists() or video_dst.stat().st_size != src_video.stat().st_size:
+    if not video_dst.exists() or _sha256_file(video_dst) != _sha256_file(src_video):
         if src_video.suffix.lower() == ".mp4":
             shutil.copy2(src_video, video_dst)
         else:
@@ -1661,8 +1852,9 @@ def build_case(case: dict, sources: dict, reuse_vggt: bool = True) -> dict:
         ]
 
     reconstruction = {
-        "engine": "VGGT-1B（facebook/VGGT-1B 官方权重，本地推理）",
-        "model": "facebook/VGGT-1B",
+        "engine": "VGGT-1B（本地推理）",
+        "model": vggt_meta.get("model", "facebook/VGGT-1B"),
+        "weights_sha256": case.get("_weight_hash"),
         "device": vggt_meta.get("device", "cpu"),
         "inference_seconds": vggt_meta.get("elapsed_seconds"),
         "keyframes": len(keyframes),
@@ -1693,7 +1885,7 @@ def build_case(case: dict, sources: dict, reuse_vggt: bool = True) -> dict:
             }
             for kf in keyframes
         ],
-        "note": "真实视频关键帧经官方 VGGT-1B 推理得到深度/相机位姿；每关键帧各自反投影为彩色点云（cloud_kfNN.ply，同一 VGGT 世界坐标）；cloud_scene.ply 为多关键帧合并场景点云（剔除运动组件区域，无旧位置残留）；齿轮用例另导出齿轮组件点云 cloud_gear.ply 随实测转角转动；物体用例另导出每采样移动组件密集区域点云 dynamic.bin + dynamic_rgb.bin（当前帧运动掩膜整块像素 × 对象深度平面反投影，真实颜色）；修改输入（视频/关键帧时间）会改变输入签名并自动重跑 VGGT；未标定时为相对尺度。",
+        "note": "真实视频关键帧经官方 VGGT-1B 推理得到深度/相机位姿；每关键帧各自反投影为彩色点云（cloud_kfNN.ply，同一 VGGT 世界坐标）；cloud_scene.ply 为多关键帧合并场景点云（剔除运动组件区域，无旧位置残留）；齿轮用例另导出齿轮组件点云 cloud_gear.ply 随实测转角转动；物体用例另导出每采样移动组件密集区域点云 dynamic.bin + dynamic_rgb.bin（双向跟踪逐点深度估计，非逐帧独立重建，真实颜色）；修改输入（视频/关键帧时间）会改变输入签名并自动重跑 VGGT；未标定时为相对尺度。",
     }
 
     if case["kind"] == "gear_rotation":
@@ -1706,12 +1898,18 @@ def build_case(case: dict, sources: dict, reuse_vggt: bool = True) -> dict:
             "name": case["roi"]["name"],
             "note": "ROI 为原视频像素坐标；旋转拟合取 ROI 内光流；3D 齿轮平面/圆环由 ROI 内 VGGT 深度反投影点拟合",
         }
+        if gear3d.get("available") and case.get("component_mask"):
+            ref = keyframes[gear3d["keyframe_index"]]
+            center = np.asarray(gear3d["center"])
+            E = np.asarray(ref["extrinsics_camera_from_world"])
+            z = float(E[2, :3] @ center + E[2, 3])
+            gear3d["center"] = unproject_world(z, *case["component_mask"]["center"], ref).tolist()
         gear_cloud = build_gear_component(case, case_dir, keyframes, cache, gear3d)
 
         def exclude_gear(kf: dict, world: np.ndarray, uv: np.ndarray) -> np.ndarray:
             if not gear3d.get("available"):
                 return np.zeros(len(world), dtype=bool)
-            return gear_disc_mask(world, gear3d, 1.15, 0.55)
+            return observed_gear(world, gear3d, keyframes[gear3d["keyframe_index"]], case.get("component_mask"))
 
         scene_cloud = build_scene_cloud(case, case_dir, keyframes, cache, exclude_gear)
         reconstruction["gear_cloud"] = gear_cloud
@@ -1733,37 +1931,13 @@ def build_case(case: dict, sources: dict, reuse_vggt: bool = True) -> dict:
         reconstruction["zone_3d"] = analysis["zone_3d"]
         samples = analysis.get("samples", [])
 
+        exclusion = analysis.pop("_exclusion")
+
         def exclude_objects(kf: dict, world: np.ndarray, uv: np.ndarray) -> np.ndarray:
-            t_k = float(kf["t_s"])
-            # exclude every moving-component box seen around this keyframe (avoids leftover
-            # object ghosts in the merged scene cloud when the object has moved on).
-            near = [
-                s for s in samples if abs(float(s.get("t") or 0.0) - t_k) <= 0.6
-            ]
-            boxes = [
-                o.get("bbox_px")
-                for s in near
-                for o in (s.get("objects") or [])
-                if o.get("bbox_px")
-            ]
-            if not boxes:
-                return np.zeros(len(world), dtype=bool)
-            mask = np.zeros(len(world), dtype=bool)
-            u = uv[:, 0]
-            v = uv[:, 1]
-            for box in boxes:
-                x0, y0, x1, y1 = [float(x) for x in box]
-                pad = 14.0
-                mask |= (
-                    (u >= x0 - pad)
-                    & (u <= x1 + pad)
-                    & (v >= y0 - pad)
-                    & (v <= y1 + pad)
-                )
-            return mask
+            return sample_mask(exclusion[kf["index"]], *uv.T)
 
         scene_cloud = build_scene_cloud(
-            case, case_dir, keyframes, cache, exclude_objects
+            case, case_dir, keyframes, cache, exclude_objects, masks=exclusion
         )
         reconstruction["scene_cloud"] = scene_cloud
         reconstruction["dynamic"] = analysis.get("dynamic") or {"available": False}
@@ -1831,7 +2005,10 @@ def case_from_cli(args) -> tuple[dict, dict]:
     if not video.is_file():
         raise SystemExit(f"视频不存在：{video}")
     info = probe_video(video)
-    raw_id = args.id or f"custom-{hashlib.sha256(str(video).encode('utf-8')).hexdigest()[:8]}"
+    raw_id = (
+        args.id
+        or f"custom-{hashlib.sha256(str(video).encode('utf-8')).hexdigest()[:8]}"
+    )
     case_id = re.sub(r"[^A-Za-z0-9_.-]", "-", raw_id).strip("-") or "custom-case"
     dur = max(float(info["duration_s"]), 0.5)
     if args.keyframes:
@@ -1864,7 +2041,8 @@ def case_from_cli(args) -> tuple[dict, dict]:
             "id": case_id,
             "kind": "gear_rotation",
             "title": args.title or f"用户视频齿轮转动 · 三维重建运动标注（{case_id}）",
-            "subtitle": args.subtitle or f"用户提供视频 {video.name}（{info['width']}x{info['height']} @ {info['fps']} fps）",
+            "subtitle": args.subtitle
+            or f"用户提供视频 {video.name}（{info['width']}x{info['height']} @ {info['fps']} fps）",
             "source_key": "user_video",
             "roi": {
                 "center_px": [cx, cy],
@@ -1876,7 +2054,9 @@ def case_from_cli(args) -> tuple[dict, dict]:
             "flow_scale": 0.5,
             "metric_reference": metric_reference,
             "defaults": {
-                "target_rpm": float(args.target_rpm if args.target_rpm is not None else 0.0),
+                "target_rpm": float(
+                    args.target_rpm if args.target_rpm is not None else 0.0
+                ),
                 "target_source": "用户指定目标转速",
                 "deviation_ratio": 0.25,
                 "stop_rpm_eps": 0.05,
@@ -1893,7 +2073,8 @@ def case_from_cli(args) -> tuple[dict, dict]:
             "id": case_id,
             "kind": "object_movement",
             "title": args.title or f"用户视频移动目标 · 三维重建运动标注（{case_id}）",
-            "subtitle": args.subtitle or f"用户提供视频 {video.name}（{info['width']}x{info['height']} @ {info['fps']} fps）",
+            "subtitle": args.subtitle
+            or f"用户提供视频 {video.name}（{info['width']}x{info['height']} @ {info['fps']} fps）",
             "source_key": "user_video",
             "zone": {
                 "name": zone_name,
@@ -1946,12 +2127,20 @@ def main() -> int:
     parser.add_argument("--zone-name", default="")
     parser.add_argument("--roi", default="", help="齿轮 ROI：cx,cy,radius_px")
     parser.add_argument("--roi-name", default="")
-    parser.add_argument("--keyframes", default="", help="关键帧时间（秒，逗号分隔；默认 5 帧均布）")
+    parser.add_argument(
+        "--keyframes", default="", help="关键帧时间（秒，逗号分隔；默认 5 帧均布）"
+    )
     parser.add_argument("--step", type=float, default=0.25, help="采样步长（秒）")
-    parser.add_argument("--min-area", type=float, default=200.0, help="物体最小面积（px²）")
-    parser.add_argument("--flow-threshold", type=float, default=0.8, help="残差光流阈值（px/0.12s）")
+    parser.add_argument(
+        "--min-area", type=float, default=200.0, help="物体最小面积（px²）"
+    )
+    parser.add_argument(
+        "--flow-threshold", type=float, default=0.8, help="残差光流阈值（px/0.12s）"
+    )
     parser.add_argument("--event-label", default="")
-    parser.add_argument("--target-rpm", type=float, default=None, help="齿轮目标转速（rpm）")
+    parser.add_argument(
+        "--target-rpm", type=float, default=None, help="齿轮目标转速（rpm）"
+    )
     parser.add_argument(
         "--metric-length",
         default="",
@@ -1959,11 +2148,22 @@ def main() -> int:
     )
     parser.add_argument("--author", default="")
     parser.add_argument("--license", default="")
+    parser.add_argument("--weights", type=Path, help="已获授权的本地 VGGT 兼容 model.pt")
+    parser.add_argument("--weights-sha256", help="从可信来源独立核对的完整权重 SHA-256")
     args = parser.parse_args()
+    custom = {}
+    if args.weights or args.weights_sha256:
+        if not args.weights or not args.weights.is_file() or not args.weights_sha256:
+            parser.error("请同时指定本地 --weights 文件和 --weights-sha256")
+        digest = _sha256_file(args.weights)
+        if digest != args.weights_sha256.lower():
+            parser.error("权重 SHA-256 不一致，未执行重建")
+        custom = {"_weights": str(args.weights.resolve()), "_weight_hash": digest}
     existing_registry = MOTION_DIR / "registry.json"
     CASES_DIR.mkdir(parents=True, exist_ok=True)
     if args.video:
         case, _source = case_from_cli(args)
+        case.update(custom)
         payload = build_case(case, {}, reuse_vggt=not args.no_reuse_vggt)
         entry = _registry_entry(payload)
         prev = (
@@ -2010,7 +2210,7 @@ def main() -> int:
                 payload = _json_load(case_json)
                 entries.append(_registry_entry(payload))
             continue
-        payload = build_case(case, sources, reuse_vggt=not args.no_reuse_vggt)
+        payload = build_case({**case, **custom}, sources, reuse_vggt=not args.no_reuse_vggt)
         entries.append(_registry_entry(payload))
     if existing_registry.is_file() and only:
         # merge entries by id with previous registry

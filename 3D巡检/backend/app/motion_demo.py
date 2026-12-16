@@ -454,7 +454,7 @@ def evaluate_object(
     def close(tid: int) -> None:
         ev = active.pop(tid)
         dur = ev["end_s"] - ev["start_s"]
-        if dur < float(merged["min_duration_s"]) - 1e-9 and ev["sample_count"] < 2:
+        if dur < float(merged["min_duration_s"]) - 1e-9:
             return
         segs = ev["segments"]
         disp = None
@@ -464,7 +464,8 @@ def evaluate_object(
         last_c = next(
             (s.get("centroid_3d") for s in reversed(segs) if s.get("centroid_3d")), None
         )
-        if first_c and last_c:
+        supported = [s for s in segs if s.get("centroid_3d")]
+        if len(supported) >= 2 and first_c and last_c:
             disp = round(
                 math.sqrt(
                     sum((float(a) - float(b)) ** 2 for a, b in zip(first_c, last_c))
@@ -481,6 +482,8 @@ def evaluate_object(
                 "sample_count": len(segs),
                 "max_area_px": ev["max_area_px"],
                 "peak_t": round(ev["peak_t"], 3),
+                "depth_frames": len(supported),
+                "depth_interval_s": [supported[0]["t"], supported[-1]["t"]] if supported else None,
                 "displacement_vggt_units": disp,
                 "displacement_m": (
                     round(float(disp) * mpu, 4)
@@ -503,6 +506,11 @@ def evaluate_object(
                         "centroid_px": s.get("centroid_px"),
                         "centroid_3d": s.get("centroid_3d"),
                         "area_px": s.get("area_px"),
+                        "cloud_offset": s.get("cloud_offset"),
+                        "cloud_count": s.get("cloud_count", 0),
+                        "support_ratio": s.get("support_ratio"),
+                        "depth_method": s.get("depth_method"),
+                        "keyframe_t_s": s.get("keyframe_t_s"),
                     }
                     for s in segs
                 ],
@@ -634,6 +642,7 @@ def public_case_detail(
         "reconstruction": {
             "engine": reconstruction.get("engine"),
             "model": reconstruction.get("model"),
+            "weights_sha256": reconstruction.get("weights_sha256"),
             "device": reconstruction.get("device"),
             "inference_seconds": reconstruction.get("inference_seconds"),
             "keyframes": reconstruction.get("keyframes"),
@@ -682,9 +691,7 @@ def evaluate_by_id(
     }
 
 
-def case_report(
-    case_id: str, params: dict[str, Any] | None = None
-) -> dict[str, Any]:
+def case_report(case_id: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
     """Engineering inspection report: case metadata, params, evaluation and events."""
     case = load_case(case_id)
     evaluation = evaluate(case, params)
@@ -708,6 +715,7 @@ def case_report(
         },
         "reconstruction": {
             "engine": reconstruction.get("engine"),
+            "weights_sha256": reconstruction.get("weights_sha256"),
             "model": reconstruction.get("model"),
             "keyframes": reconstruction.get("keyframes"),
             "input_signature": reconstruction.get("input_signature"),
@@ -733,3 +741,57 @@ def case_public_list() -> dict[str, Any]:
         "note": registry.get("note"),
         "cases": cases,
     }
+
+
+def evidence_bundle(case_id: str, params: dict | None = None) -> bytes:
+    """Export event-specific RGB point sets with timestamps in VGGT coordinates."""
+    import io
+    import zipfile
+    import numpy as np
+
+    report = case_report(case_id, params)
+    folder = CASES_DIR / case_id
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=2) as archive:
+        scene = report["reconstruction"]["scene_cloud"] or {}
+        if scene.get("available"):
+            archive.write(folder / "cloud_scene.ply", "scene.ply")
+        report["interpretation"] = (
+            "事件由二维运动和监测区规则触发。PLY 为 VGGT 相对坐标。"
+            "time_s 为视频秒数。逐点深度由关键帧跟踪估计，位移为有效帧可见区域质心之差。"
+            "缺少三维支持时仅记录二维事件。不可据此确认实体身份或现场尺寸。"
+        )
+        xyz = rgb = np.empty((0, 3))
+        if report["kind"] == "object_movement" and report["reconstruction"]["dynamic"].get("available"):
+            xyz = np.fromfile(folder / "dynamic.bin", "<f4").reshape(-1, 3)
+            rgb = np.fromfile(folder / "dynamic_rgb.bin", "u1").reshape(-1, 3)
+            if len(xyz) != len(rgb) or not np.isfinite(xyz).all():
+                raise ValueError("变化点云数据不完整")
+            dtype = [("xyz", "<f4", 3), ("rgb", "u1", 3), ("time_s", "<f4")]
+            for i, event in enumerate(report["events"], 1):
+                chunks = []
+                for frame in event["frames"]:
+                    start, n = frame["cloud_offset"], frame["cloud_count"]
+                    if not n:
+                        continue
+                    if start < 0 or n < 0 or start + n > len(xyz):
+                        raise ValueError("变化点云范围错误")
+                    block = np.empty(n, dtype=dtype)
+                    block["xyz"], block["rgb"] = xyz[start:start+n], rgb[start:start+n]
+                    block["time_s"] = frame["t"]
+                    chunks.append(block)
+                if chunks:
+                    data = np.concatenate(chunks)
+                    name = f"events/{i:03d}-track-{event['track_id']}.ply"
+                    header = (f"ply\nformat binary_little_endian 1.0\ncomment relative VGGT scale\nelement vertex {len(data)}\n"
+                              "property float x\nproperty float y\nproperty float z\nproperty uchar red\n"
+                              "property uchar green\nproperty uchar blue\nproperty float time_s\nend_header\n")
+                    archive.writestr(name, header.encode("ascii") + data.tobytes())
+                    event["point_cloud"] = name
+                    event["point_count"] = len(data)
+        if report["kind"] == "object_movement":
+            from .cloud_review import review_page
+            page = review_page(report, folder / "cloud_scene.ply", xyz, rgb, folder / "video.mp4")
+            archive.writestr("review.html", page)
+        archive.writestr("report.json", json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False))
+    return out.getvalue()

@@ -11,4 +11,8 @@ if (-not (Test-Path $python)) {
 if ($LASTEXITCODE -ne 0) { throw '安装后端依赖失败。' }
 & $python (Join-Path $root 'scripts\generate_demo.py')
 if ($LASTEXITCODE -ne 0) { throw '生成模拟样例失败。' }
+if (-not (Test-Path (Join-Path $root 'data\changes\registry.json'))) {
+    & $python (Join-Path $root 'scripts\generate_change_demo_data.py')
+    if ($LASTEXITCODE -ne 0) { throw '生成首屏合成工位数据失败。' }
+}
 Write-Host '后端环境与模拟资产已就绪。' -ForegroundColor Green

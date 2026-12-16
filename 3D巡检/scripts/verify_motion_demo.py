@@ -296,8 +296,8 @@ def main() -> int:
             "all_have_3d": all(bool(c.get("has_3d")) for c in listing.get("cases", [])),
         }
         assert report["checks"]["registry"]["count"] == 5, "应有 5 个真实运动用例"
-        assert (
-            "object-factoryline-21797" in (report["checks"]["registry"]["ids"] or [])
+        assert "object-factoryline-21797" in (
+            report["checks"]["registry"]["ids"] or []
         ), "应包含传送线物料通道用例 object-factoryline-21797"
         assert report["checks"]["registry"][
             "all_real_footage"
@@ -328,7 +328,9 @@ def main() -> int:
             if dynamic_info.get("available") and dynamic_info.get("buffer_url"):
                 dynamic_status = fetch_status(str(dynamic_info["buffer_url"]))
                 if dynamic_info.get("colors_url"):
-                    dynamic_colors_status = fetch_status(str(dynamic_info["colors_url"]))
+                    dynamic_colors_status = fetch_status(
+                        str(dynamic_info["colors_url"])
+                    )
             else:
                 gear_dyn_url = dynamic_info.get("cloud_url") or (
                     (detail.get("reconstruction") or {}).get("dynamic") or {}
@@ -361,9 +363,7 @@ def main() -> int:
                     ),
                     "points": dynamic_info.get("total_points"),
                     "samples": len(dynamic_info.get("samples") or []),
-                    "max_points_per_sample": dynamic_info.get(
-                        "max_points_per_sample"
-                    ),
+                    "max_points_per_sample": dynamic_info.get("max_points_per_sample"),
                     "max_sample_count": max(
                         (
                             int(s.get("count") or 0)
@@ -448,15 +448,15 @@ def main() -> int:
         report["checks"]["missing_case_status"] = missing_status
         assert missing_status == 404, "不存在的用例应返回 404"
         # engineering report export (JSON + CSV events table)
-        report_json_status = fetch_status(
-            "/api/motion/cases/object-lathe-2244/report"
-        )[0]
+        report_json_status = fetch_status("/api/motion/cases/object-lathe-2244/report")[
+            0
+        ]
         report_csv_status = fetch_status(
             "/api/motion/cases/object-lathe-2244/report?format=csv"
         )[0]
-        report_gear_status = fetch_status(
-            "/api/motion/cases/gear-clock-30674/report"
-        )[0]
+        report_gear_status = fetch_status("/api/motion/cases/gear-clock-30674/report")[
+            0
+        ]
         report["checks"]["report_export"] = {
             "json_status": report_json_status,
             "csv_status": report_csv_status,
@@ -538,12 +538,21 @@ def main() -> int:
           return true;
         }"""
         gear_chip = gear_state["changeChip"] or {}
-        assert gear_chip.get("mode") == "gear", f"齿轮用例应展示齿轮组件变化点云，实际 {gear_chip}"
+        assert (
+            gear_chip.get("mode") == "gear"
+        ), f"齿轮用例应展示齿轮组件变化点云，实际 {gear_chip}"
         assert int(gear_chip.get("points") or 0) > 1000, "齿轮组件点云应包含足够多点"
-        assert gear_state["changeLabel"] and gear_state["changeLabel"].get("mode") == "gear", "应显示齿轮组件变化标注"
-        assert "齿轮组件" in str(gear_state["changeLabel"].get("text")), "变化标注应说明齿轮组件点云"
+        assert (
+            gear_state["changeLabel"]
+            and gear_state["changeLabel"].get("mode") == "gear"
+        ), "应显示齿轮组件变化标注"
+        assert "齿轮组件" in str(
+            gear_state["changeLabel"].get("text")
+        ), "变化标注应说明齿轮组件点云"
         layers_gear = {b["layer"]: b for b in gear_state["layerButtons"]}
-        assert layers_gear.get("scene", {}).get("active") and layers_gear.get("dynamic", {}).get("active"), "场景点云与变化点云图层应默认开启"
+        assert layers_gear.get("scene", {}).get("active") and layers_gear.get(
+            "dynamic", {}
+        ).get("active"), "场景点云与变化点云图层应默认开启"
 
         cdp.evaluate(f"(() => {{ const f = {seek_js}; return f(0.5); }})()")
         cdp.wait_js(
@@ -578,20 +587,30 @@ def main() -> int:
             "label_text": (gear_t1["changeLabel"] or {}).get("text"),
             "delta_deg": round(angle_t1 - angle_t0, 2),
         }
-        assert abs(angle_t1 - angle_t0) > 5, f"齿轮组件变化点云应随实测转角变化：{angle_t0} -> {angle_t1}"
+        assert (
+            abs(angle_t1 - angle_t0) > 5
+        ), f"齿轮组件变化点云应随实测转角变化：{angle_t0} -> {angle_t1}"
         assert abs(label_angle_t1 - angle_t1) < 0.5, "变化标注角度应与时间轴一致"
-        assert "齿轮组件点云" in str((gear_t1["changeLabel"] or {}).get("text")), "变化标注应说明齿轮组件点云随转角转动"
+        assert "齿轮组件点云" in str(
+            (gear_t1["changeLabel"] or {}).get("text")
+        ), "变化标注应说明齿轮组件点云随转角转动"
         report["screenshots"].append(cdp.screenshot("02b_motion_gear_dynamic_t1.png"))
 
         # toggle dynamic layer off/on around a middle time so the difference is visible
-        clicked_dyn = click_first(cdp, '.motion-toggle-row .layer-button[data-layer="dynamic"]')
+        clicked_dyn = click_first(
+            cdp, '.motion-toggle-row .layer-button[data-layer="dynamic"]'
+        )
         assert clicked_dyn, "应能找到变化点云图层按钮"
         time.sleep(0.6)
         dyn_off = cdp.evaluate(STAGE_JS)
         layers_off = {b["layer"]: b for b in dyn_off["layerButtons"]}
-        assert not layers_off.get("dynamic", {}).get("active"), "点击后变化点云图层应关闭"
+        assert not layers_off.get("dynamic", {}).get(
+            "active"
+        ), "点击后变化点云图层应关闭"
         report["screenshots"].append(cdp.screenshot("02c_motion_gear_scene_only.png"))
-        assert click_first(cdp, '.motion-toggle-row .layer-button[data-layer="dynamic"]'), "应能重新开启变化点云图层"
+        assert click_first(
+            cdp, '.motion-toggle-row .layer-button[data-layer="dynamic"]'
+        ), "应能重新开启变化点云图层"
         time.sleep(0.5)
         dyn_on = cdp.evaluate(STAGE_JS)
         layers_on = {b["layer"]: b for b in dyn_on["layerButtons"]}
@@ -600,7 +619,9 @@ def main() -> int:
             "dynamic_on": layers_on.get("dynamic"),
             "scene": layers_on.get("scene"),
         }
-        assert layers_on.get("dynamic", {}).get("active"), "再次点击后变化点云图层应恢复"
+        assert layers_on.get("dynamic", {}).get(
+            "active"
+        ), "再次点击后变化点云图层应恢复"
 
         # set target_rpm far away -> deviation/stop events appear
         set_range_or_number(cdp, ".motion-form input[type=number]", "1.2")
@@ -723,15 +744,37 @@ def main() -> int:
                 dyn_b = cdp.evaluate(STAGE_JS)
                 report["checks"]["object_dynamic_change"] = {
                     "case": entry["id"],
-                    "a": {"time": dyn_a["video"]["currentTime"], "chip": dyn_a["changeChip"], "label": dyn_a["changeLabel"]},
-                    "b": {"time": dyn_b["video"]["currentTime"], "chip": dyn_b["changeChip"], "label": dyn_b["changeLabel"]},
+                    "a": {
+                        "time": dyn_a["video"]["currentTime"],
+                        "chip": dyn_a["changeChip"],
+                        "label": dyn_a["changeLabel"],
+                    },
+                    "b": {
+                        "time": dyn_b["video"]["currentTime"],
+                        "chip": dyn_b["changeChip"],
+                        "label": dyn_b["changeLabel"],
+                    },
                 }
-                assert dyn_b["changeChip"] and dyn_b["changeChip"].get("index") != dyn_a["changeChip"].get("index"), "移动组件变化点云应随视频时间切换采样"
-                assert int(dyn_b["changeChip"].get("points") or 0) >= 1000, "移动组件变化点云应为区域级密集点簇（非稀疏标点）"
-                assert "旧位置已移除" in str(dyn_b["changeChip"].get("text")), "变化点云说明应标注旧位置已移除"
-                assert (dyn_b["changeLabel"] or {}).get("mode") == "object", "应显示移动组件变化标注"
-                assert "变化点云" in str((dyn_b["changeLabel"] or {}).get("text")), "变化标注应说明当前移动组件点云"
-                assert "真实颜色" in str((dyn_b["changeLabel"] or {}).get("text")), "变化标注应说明真实颜色区域点云"
+                assert dyn_b["changeChip"] and dyn_b["changeChip"].get(
+                    "index"
+                ) != dyn_a["changeChip"].get("index"), (
+                    "移动组件变化点云应随视频时间切换采样"
+                )
+                assert (
+                    int(dyn_b["changeChip"].get("points") or 0) >= 1000
+                ), "移动组件变化点云应为区域级密集点簇（非稀疏标点）"
+                assert "旧位置已移除" in str(
+                    dyn_b["changeChip"].get("text")
+                ), "变化点云说明应标注旧位置已移除"
+                assert (dyn_b["changeLabel"] or {}).get(
+                    "mode"
+                ) == "object", "应显示移动组件变化标注"
+                assert "变化点云" in str(
+                    (dyn_b["changeLabel"] or {}).get("text")
+                ), "变化标注应说明当前移动组件点云"
+                assert "真实颜色" in str(
+                    (dyn_b["changeLabel"] or {}).get("text")
+                ), "变化标注应说明真实颜色区域点云"
                 report["screenshots"].append(
                     cdp.screenshot("03a_motion_object_dynamic_t6.png")
                 )
@@ -784,7 +827,7 @@ def main() -> int:
                 click_first(cdp, zone_selector)
                 time.sleep(0.8)
                 # min_area high -> fewer events (large blobs filtered out)
-                set_range_or_number(cdp, ".motion-form input[type=range]", "5000")
+                set_range_or_number(cdp, ".motion-form input[type=range]", cdp.evaluate("document.querySelector('.motion-form input[type=range]').max"))
                 filtered = wait_eval_change(
                     cdp,
                     f"document.querySelectorAll('.motion-event').length < {before}",

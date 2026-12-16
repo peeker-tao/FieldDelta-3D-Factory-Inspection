@@ -2,7 +2,7 @@
 
 基于真实 IRIS-v2 全景与官方 VGGT-1B 的工业设备间三维巡检平台，当前默认入口为 **固定工位检修区占用巡检试点（FieldDelta Occupancy Pilot）**：管理员一次性配置固定工位（检修区边界、固定配准参考区、采集站位、固定控制点、阈值版本、已确认空置基准版本），巡检员只需选择工位与本次复扫，系统自动选用当前有效空置基准与阈值，输出可复核的占用候选、视线/遮挡判断、检修区观测覆盖、需重扫/需补拍提示与完整证据链。
 
-> 数据声明：仓库不包含大体积点云/模型/截图（`.gitignore` 忽略 `3D巡检/models/`、`3D巡检/third_party/`、`3D巡检/data/`）。默认合成工位 `toolbox-station-01` 的 `T0~T7` 为程序化联调数据（`synthetic: true`），真实 IRIS-v2 LiDAR/VGGT 为同一期真实单期资产；**真实工位独立复扫尚未到位，现场检出率、误报率、精度与未参与开发人员操作验收均待实测**，文档不使用合成结果代替现场指标。
+> 数据声明：仓库不包含大体积点云/模型/截图（`.gitignore` 忽略 `3D巡检/models/`、`3D巡检/third_party/`、`3D巡检/data/`）。为了下载后即可查看页面，仓库另外随包提供了两项小体积资产：`3D巡检/frontend/dist`（前端预构建产物，约 1 MB，无需 Node/npm）与 `3D巡检/samples/motion-sample-data.zip`（运动演示示例数据，约 15 MB，含 2 个可查看用例：齿轮转动 `gear-clock-30674` 与工厂传送线 `object-factoryline-21797`，均为 Mixkit 免费素材）。默认合成工位 `toolbox-station-01` 的 `T0~T7` 为程序化联调数据（`synthetic: true`），由 `scripts/generate_change_demo_data.py` 自动生成；真实 IRIS-v2 LiDAR/VGGT 为同一期真实单期资产；**真实工位独立复扫尚未到位，现场检出率、误报率、精度与未参与开发人员操作验收均待实测**，文档不使用合成结果代替现场指标。
 
 ## 文档
 
@@ -22,16 +22,32 @@
 ```powershell
 # 以下命令在仓库根目录下的 3D巡检 目录执行（把 <仓库根> 替换为本地克隆路径）
 Set-Location '<仓库根>\3D巡检'
-# 后端（或 .\scripts\run_backend.ps1）
+# 一条命令：装后端依赖 → 生成首屏合成数据 → 还原运动演示示例数据 → 启动（已带预构建前端，无需 Node）
+.\scripts\run_cached.ps1
+# 打开 http://127.0.0.1:8000/ 查看首屏「检修区巡检」
+# 打开 http://127.0.0.1:8000/?mode=motion 查看「真实运动 3D 标注」
+```
+
+> 需要后端依赖安装（首次）：`scripts/setup_backend.ps1` 会自动执行（Python 3.11+）。
+> 已随仓库提供的示例数据：`samples/motion-sample-data.zip`（齿轮旋转 + 工厂传送线两个用例的真实场景点云、变化点云、视频、证据图）。
+> 还原命令（`run_cached.ps1` 在缺少 `data/motion/registry.json` 时会自动调用）：
+> ```powershell
+> .\.venv\Scripts\python.exe scripts\restore_motion_sample.py
+> ```
+> 示例包只含查看所需最小文件（不含 VGGT 权重与缓存）；其余 3 个用例用 `fetch_motion_demo_data.py` + `prepare_motion_demo_data.py` 重建；维护者可用 `scripts/pack_motion_sample.py` 重新打包。详见 [3D巡检/README.md](3D巡检/README.md)。
+
+```powershell
+# 以下为开发/重建命令（在 3D巡检 目录执行）
+# 手动启动后端（或 .\scripts\run_backend.ps1）
 .\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --app-dir "$PWD" --host 127.0.0.1 --port 8000
-# 前端构建 + 缓存模式单入口 http://127.0.0.1:8000/
+# 修改前端源码后重新构建 + 缓存模式单入口 http://127.0.0.1:8000/
 Set-Location '<仓库根>\3D巡检\frontend'; npm.cmd run build
 Set-Location '<仓库根>\3D巡检'; .\scripts\run_cached.ps1
-# 真实运动演示资产与浏览器验收（真实公开视频素材，非合成；需 VGGT-1B 权重）
+# 完整重建 5 个真实运动演示用例（真实公开视频素材，非合成；需 VGGT-1B 权重与 .venv-vggt）
 .\.venv\Scripts\python.exe scripts\fetch_motion_demo_data.py
 .\.venv\Scripts\python.exe scripts\prepare_motion_demo_data.py
 .\.venv\Scripts\python.exe scripts\verify_motion_demo.py
-# 后端测试（97 项）/ 浏览器端到端验收（合成对照，非现场）
+# 后端测试 / 浏览器端到端验收（合成对照，非现场）
 .\.venv\Scripts\python.exe -m unittest discover -s backend\tests -t .
 .\.venv\Scripts\python.exe scripts\verify_occupancy_demo.py
 ```

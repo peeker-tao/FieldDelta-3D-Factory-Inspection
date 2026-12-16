@@ -1,0 +1,84 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>双期点云复核</title>
+<style>
+*{box-sizing:border-box}body{max-width:1340px;margin:auto;padding:28px;background:#f4f6f8;color:#183449;font:15px/1.6 system-ui}
+header{font-weight:700;letter-spacing:2px;color:#00675f}h1{margin:6px 0;font-size:25px}p{margin:6px 0 12px}main{display:grid;grid-template-columns:minmax(0,2.4fr) minmax(310px,1fr);gap:18px}
+article,aside{background:white;border:1px solid #dce5ed;border-radius:14px;padding:16px}
+canvas{width:100%;display:block;background:#091b29;border-radius:10px;cursor:grab;touch-action:none;margin:12px 0}
+button{cursor:pointer;background:white;border:1px solid #bacad5;border-radius:8px;padding:7px 11px;color:inherit;font:inherit}
+button:hover,button.active{background:#106862;color:white;border-color:#106862}nav{display:flex;flex-wrap:wrap;gap:6px}
+aside{max-height:75vh;overflow:auto}aside button{display:block;width:100%;margin:10px 0;text-align:left;white-space:pre-line;overflow-wrap:anywhere}
+small,footer{font-size:13px;color:#486072}footer{margin-top:18px;overflow-wrap:anywhere}#warning{background:#fff1d7;padding:10px;color:#814307}#warning:empty{display:none}
+h2{font-size:17px;margin:0 0 10px}strong{color:#00675f}label{margin-left:auto;align-self:center}
+@media(max-width:900px){main{display:block}body{padding:10px}aside{max-height:none}}
+</style>
+<header>FIELDDELTA　/　双期点云复核</header>
+<h1 id="station"></h1><p id="origin"></p><p id="warning"></p>
+<main><article><nav><button data-mode="0">基准期</button><button data-mode="1">复扫期</button><button data-mode="2" class="active">变化叠加</button><button data-mode="3">仅变化</button><label><input id="focus" type="checkbox">聚焦所选</label></nav>
+<canvas width="1230" height="830" aria-label="可旋转的前后两期点云变化预览"></canvas>
+<nav><button id="home">全景</button><button id="top">俯视</button><button id="front">正视</button><button id="side">侧视</button></nav>
+<p>橙红为新增候选，青色为消失候选。拖动旋转，滚轮缩放。</p>
+<small>变化点以透视高亮显示，可能穿过前景。切换两期可在相同视角查看原色表面。预览每期最多 24 万点、每区最多 3 万点。</small>
+</article><aside><h2>变化候选</h2><p id="stats"></p><div id="moves"></div><div id="regions"></div><small>尺寸为已观测变化点的轴向范围，可能只覆盖物体局部。形状重叠率用于辅助核对，不能确认同一物体。请回到巡检系统登记复核结果。</small></aside></main>
+<footer id="foot"></footer>
+<script>
+const m=__INSPECTION__, $=id=>document.getElementById(id), canvas=document.querySelector('canvas'), ctx=canvas.getContext('2d');
+const decode=str=>new DataView(Uint8Array.from(atob(str),s=>s.charCodeAt(0)).buffer);
+const scans=m.scans.map(decode), regions=m.regions;
+for(const r of regions)r.points=decode(r.points);
+$('station').textContent=m.station_name;
+$('origin').textContent=m.comparison_label+'　·　体素 '+m.voxel_mm+' mm　·　匹配容差 '+m.tolerance_mm+' mm　·　参考区残差 P90 '+(m.p90==null?'未知':(1000*m.p90).toFixed(1)+' mm');
+$('foot').textContent='分析时快照　'+m.run_id+'　'+m.generated_at+'　·　后续人工复核请查最新 JSON';
+$('warning').textContent=m.quality!=='ok'?'配准质量不足，请重扫后再判断变化。':regions.some(r=>r.pending_reason)?'部分区域观测不足，请结合遮挡信息复核。':'';
+$('stats').textContent=regions.length?'新增 '+regions.filter(r=>r.type==='added').length+'　消失 '+regions.filter(r=>r.type==='removed').length+'　疑似平移 '+m.movement_hints.length:'当前范围无通过筛选的候选。未观测区域仍需人工检查。';
+let yaw=.36,pitch=.32,zoom=1,mode=2,chosen=[],center=[0,0,0];
+const w=canvas.width,h=canvas.height,img=ctx.createImageData(w,h),depth=new Float32Array(w*h);
+function draw(){
+ const c=Math.cos(yaw),s=Math.sin(yaw),a=Math.cos(pitch),b=Math.sin(pitch),scale=.77*h*zoom/m.span;
+ img.data.fill(0);depth.fill(-Infinity);
+ function plot(buf,color){
+  const rad=color?3:1;
+  for(let i=0;i<buf.byteLength;i+=15){
+   const x=buf.getFloat32(i,true)-center[0],y=buf.getFloat32(i+4,true)-center[1],z=buf.getFloat32(i+8,true)-center[2],d=z*c-x*s;
+   const u=Math.round(w/2+scale*(x*c+z*s)),v=Math.round(h/2-scale*(y*a-d*b)),dist=d*a+y*b;
+   if(u<rad||u>=w-rad||v<rad||v>=h-rad)continue;
+   for(let j=-rad;j<=rad;j++)for(let k=-rad;k<=rad;k++){
+    const p=(v+j)*w+u+k;
+    if(!color&&depth[p]>=dist)continue;
+    depth[p]=dist;
+    for(let l=0;l<3;l++)img.data[p*4+l]=color?color[l]:buf.getUint8(i+12+l)*(mode===2?.57:1);
+    img.data[p*4+3]=255;
+   }
+  }
+ }
+ if(mode!==3)plot(scans[mode===0?0:1]);
+ if(mode>=2)for(const r of regions)if(!chosen.length||chosen.includes(r.id))plot(r.points,r.type==='added'?[255,118,88]:[82,216,229]);
+ ctx.putImageData(img,0,0);
+}
+function changeMode(i){mode=i;document.querySelectorAll('[data-mode]').forEach(btn=>btn.classList.toggle('active',+btn.dataset.mode===i));draw()}
+function fit(){
+ center=[0,0,0];zoom=1;
+ if($('focus').checked&&chosen.length){
+  const rr=regions.filter(r=>chosen.includes(r.id));let size=.1;
+  for(let k=0;k<3;k++){
+   const min=Math.min(...rr.map(r=>r.center_m[k]-r.observed_extent_m[k]/2)),max=Math.max(...rr.map(r=>r.center_m[k]+r.observed_extent_m[k]/2));
+   center[k]=(max+min)/2-m.origin[k];size=Math.max(size,max-min);
+  }
+  zoom=.8*m.span/size;
+ }
+ draw();
+}
+function card(where,text,ids){
+ const el=document.createElement('button');el.textContent=text;$(where).append(el);
+ el.onclick=()=>{document.querySelectorAll('aside button').forEach(btn=>btn.classList.toggle('active',el===btn));chosen=ids;$('focus').checked=true;fit();changeMode(2)};
+}
+for(const e of m.movement_hints)card('moves','疑似平移 '+e.displacement_m+' m · 待核对身份\n'+e.removed_region_id.slice(-3)+' → '+e.added_region_id.slice(-3)+'　形状重叠 '+(100*e.shape_overlap).toFixed(1)+'%\nΔXYZ（m） '+e.delta_m.join(', '),[e.removed_region_id,e.added_region_id]);
+for(const r of regions)card('regions',r.label+' '+r.id.slice(-3)+'　'+r.voxel_count+' 个体素\n中心（m） '+r.center_m.join(', ')+'\n范围（mm） '+r.observed_extent_m.map(v=>Math.round(1000*v)).join(' × ')+(r.pending_reason?'\n'+r.pending_reason:''),[r.id]);
+document.querySelectorAll('[data-mode]').forEach(btn=>btn.onclick=()=>changeMode(+btn.dataset.mode));
+$('focus').onchange=fit;
+$('home').onclick=()=>{chosen=[];yaw=.36;pitch=.32;$('focus').checked=false;document.querySelectorAll('aside button').forEach(b=>b.classList.remove('active'));fit();changeMode(2)};
+$('front').onclick=()=>{pitch=yaw=0;draw()};$('top').onclick=()=>{pitch=Math.PI/2;yaw=0;draw()};$('side').onclick=()=>{yaw=Math.PI/2;pitch=0;draw()};
+canvas.onpointerdown=e=>canvas.setPointerCapture(e.pointerId);
+canvas.onpointermove=e=>{if(canvas.hasPointerCapture(e.pointerId)){yaw+=e.movementX*.009;pitch+=e.movementY*.009;draw()}};
+canvas.onwheel=e=>{e.preventDefault();zoom=Math.max(.25,Math.min(80,zoom*Math.exp(-e.deltaY*.001)));draw()};draw();
+</script></html>

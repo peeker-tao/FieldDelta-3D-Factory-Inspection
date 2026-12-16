@@ -55,8 +55,10 @@ def regions(points: np.ndarray, voxel: float, minimum: int) -> tuple[np.ndarray,
                 "min_m": xyz.min(axis=0).astype(float).round(4).tolist(),
                 "max_m": xyz.max(axis=0).astype(float).round(4).tolist(),
             })
-    summaries.sort(key=lambda item: item["voxel_count"], reverse=True)
-    return np.concatenate(accepted) if accepted else points[:0], summaries
+    # Keep component membership and PLY offsets aligned with size-ranked report IDs.
+    order = sorted(range(len(accepted)), key=lambda i: -len(accepted[i]))
+    ordered = np.concatenate([accepted[i] for i in order]) if order else points[:0]
+    return ordered, [summaries[i] for i in order]
 
 
 def compare(before, after, bounds, voxel, tolerance, minimum):

@@ -2731,6 +2731,7 @@ function App() {
                 baselineUrl={changeBaselineUrl}
                 rescanUrl={changeRescanUrl}
                 changesUrl={changeChangesUrl}
+                matrices={activeChangeRun?.registration?.display_matrices}
                 view={changeView}
                 regions={activeChangeRun?.regions ?? []}
                 selectedRegionId={changeSelectedRegionId}

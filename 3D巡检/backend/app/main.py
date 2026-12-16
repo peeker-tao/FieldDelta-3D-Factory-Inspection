@@ -4571,6 +4571,19 @@ def motion_case_evaluate(
         ) from exc
 
 
+@app.post("/api/motion/cases/{case_id}/evidence.zip")
+def motion_evidence_export(case_id: str, payload: dict[str, Any] = Body(default={})):
+    try:
+        data = motion_demo.evidence_bundle(case_id, payload.get("params"))
+    except motion_demo.MotionDemoError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message) from exc
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=409, detail="点云数据不完整，请重新生成") from exc
+    return Response(data, media_type="application/zip", headers={
+        "Content-Disposition": 'attachment; filename="inspection.zip"'
+    })
+
+
 @app.get("/api/motion/cases/{case_id}/report")
 def motion_case_report(case_id: str, format: str = "json"):
     """Export an engineering inspection report (JSON or CSV events table)."""

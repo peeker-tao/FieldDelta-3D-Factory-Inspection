@@ -1,5 +1,7 @@
 # 基于 VGGT 的工业设备间三维巡检系统（FieldDelta · 固定工位检修区占用巡检）
 
+最新点云优化、离线复核和试点边界见 [点云巡检复核](reports/cloud_review.md)。历史轮次中的平面反投影和点数说明已更新。
+
 > **当前默认入口**是第六轮的 **固定工位检修区占用巡检试点**：工位一次性配置（检修区、固定配准参考区、站位、固定控制点、阈值版本、已确认空置基准版本）与日常巡检分离；巡检员只需选工位、选择/导入本次复扫并复核占用候选，系统自动采用当前有效空置基准与阈值，并提供视线/遮挡判断、未观测区域统计、需重扫/需补拍提示与完整证据追溯。
 > **第七轮新增顶部入口「真实运动 3D 标注」**：用真实公开拍摄视频（Mixkit 免费素材）经官方 VGGT-1B 重建后，做**齿轮转动（实测转速/方向/累计转角 + 3D 齿轮平面/圆环/旋转相位标注）**与**物体移动（相机运动补偿后的移动目标检测 + 3D 点簇/质心/轨迹 + 监测区 3D 包围盒与事件判定）**的 3D 标注演示，参数可实时重算；**变化点云随视频时间真的在变**：5 关键帧合并场景点云（剔除运动组件防重影）+ 齿轮组件点云绕拟合轴按实测转角旋转 / 移动目标逐采样 3D 点簇 + 包围盒 + 屏幕标注；素材来源/许可/相对尺度/测量时间轴等声明写入界面与 `reports/motion_3d_demo.md`。
 > 既有能力全部保留：**真实 IRIS-v2 全景裁切 → 官方 VGGT-1B 推理 → 真实点云/关键帧接入页面 → 关键帧照片创建巡检点 → 三维标记聚焦**、**双视角同部位米制三维定位验证**、**真实工厂双期点云变化巡检**（两期采集管理 → 预检/配准/共同范围/可见性 → 双向变化候选 → 复核/移位配对/历史记录）、**动态齿轮台架视频巡检**；这些入口统一收在顶部「独立演示（IRIS / VGGT / 双视角 / 齿轮）」。
@@ -10,6 +12,8 @@
 | 文档 | 内容 |
 | --- | --- |
 | `reports/motion_3d_demo.md` | 第七轮真实数据 3D 运动异常标注演示：真实素材来源与许可、VGGT 重建与光流测量流水线、齿轮/物体用例实测结果、界面与接口、验收结果、限制与待实测 |
+| `reports/cloud_review.md` | 点云巡检复核与离线报告（`review.html`）：使用方法、报告内容、验证结果与试点/商用边界 |
+| `samples/motion-sample-data.zip` | 运动演示示例数据包（约 15 MB，2 个可查看用例），由 `scripts/pack_motion_sample.py` 生成，`scripts/restore_motion_sample.py` 还原 |
 | `reports/occupancy_pilot.md` | 第六轮占用巡检交付报告：修改文件、工位配置说明、候选/视线/覆盖判定、各轮数据来源、软件联调验收结果、待实测清单 |
 | `reports/occupancy_operation_guide.md` | **操作手册**：管理员工位配置与接口、真实工位 manifest 导入、空置基准/阈值标定流程、日常巡检、现场六类对照验收记录模板、常见报错处理 |
 | `reports/real_station_change_inspection.md` | 第五轮真实工位接入准备与正式阈值说明 |
@@ -22,15 +26,26 @@
 
 ```powershell
 Set-Location 'D:\document\工创赛\3D巡检'
-# 后端
-.\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --app-dir 'D:\document\工创赛\3D巡检' --host 127.0.0.1 --port 8000
-# 前端构建后缓存模式启动（单入口 http://127.0.0.1:8000/）
+# 一条命令：装依赖 → 生成首屏合成数据 → 还原示例运动数据 → 启动（已带 frontend/dist，无需 npm）
+.\scripts\run_cached.ps1
+# 或手动：后端 + 前端构建后缓存模式启动（单入口 http://127.0.0.1:8000/）
+.\scripts\setup_backend.ps1
+.\.venv\Scripts\python.exe scripts\restore_motion_sample.py
+.\scripts\run_cached.ps1
+# 修改前端源码后重新构建
 Set-Location 'D:\document\工创赛\3D巡检\frontend'; npm.cmd run build
-Set-Location 'D:\document\工创赛\3D巡检'; .\scripts\run_cached.ps1
 # 后端测试 / 浏览器验收（合成对照，非现场）
 .\.venv\Scripts\python.exe -m unittest discover -s backend\tests -t .
 .\.venv\Scripts\python.exe scripts\verify_occupancy_demo.py
 ```
+
+**下载即看（无需重建 VGGT）**
+
+- `samples/motion-sample-data.zip`（约 15 MB）内置 2 个可查看用例：`gear-clock-30674`（齿轮转动）与 `object-factoryline-21797`（工厂传送线物料移动），素材均为 Mixkit 免费素材。包内含：`case.json`、`video.mp4`、`evidence/*.jpg`、`cloud_scene.ply`（多关键帧合并场景点云）、`cloud_gear.ply` 或 `dynamic.bin` + `dynamic_rgb.bin`（变化点云）及对应 `registry.json`。
+- 还原：`.\.venv\Scripts\python.exe scripts\restore_motion_sample.py`（会按用例 ID 合并到 `data/motion/registry.json`，保留本地已有用例；已存在文件默认跳过，`--force` 强制覆盖）。
+- `run_cached.ps1` 在缺少 `data/motion/registry.json` 时会自动还原该示例包；同时会自动补齐首屏合成数据（`generate_demo.py`、`generate_change_demo_data.py`）。
+- 示例包不含 VGGT 权重、`vggt_cache.npz`、每关键帧点云等重建中间产物；其余 3 个用例可用 `scripts/fetch_motion_demo_data.py` + `scripts/prepare_motion_demo_data.py` 重建（需要 VGGT-1B 源码/权重与 `.venv-vggt`）。维护者修改/新增用例后可用 `scripts/pack_motion_sample.py` 重新打包。
+- 首屏「检修区巡检」与「双期点云复核」的合成工位数据由 `generate_change_demo_data.py` 在首次启动时自动生成（程序化合成，`synthetic: true`）。
 
 ## 本次交付（第七轮）：真实数据 3D 运动异常标注演示（齿轮转动 / 物体移动）
 
@@ -61,7 +76,7 @@ Set-Location 'D:\document\工创赛\3D巡检'; .\scripts\run_cached.ps1
 - 新增/升级 `frontend/src/motion.tsx`「真实运动 3D 标注」工作区（顶部导航入口，亦可用 `?mode=motion` 进入）：Three.js 分三层渲染——场景点云（`cloud_scene.ply`，已剔除运动区域）、变化点云（齿轮组件点云真彩随实测转角绕拟合轴旋转 / 移动组件逐采样真彩密集区域点云，当前帧整体替换旧位置不保留）、3D 标注（齿轮平面框/圆环/u-v 轴/法向/旋转相位标记与扫过角度弧线；物体监测区 3D 包围盒、3D 质心、事件 3D 轨迹）；顶部图层按钮（场景点云/变化点云/3D 标注/重置视角）；屏幕标注标签显示当前变化点数与转角/采样时刻；真实视频播放/时间轴/5 个关键帧标记；参数滑块实时重算，事件列表点击跳转峰值时间同步 3D；证据图可放大；左栏展示真实素材来源/许可、重建参数、标定状态与全部声明。
 
 ### 4. 验收与测试
-- 后端测试：`backend/tests/test_motion.py` 14 项（含 `scene_cloud`/`gear_cloud`/`dynamic`、米制换算与报告导出测试）；全套 `python -m unittest discover -s backend\tests -t .` **97 项通过**。
+- 后端测试：`backend/tests/test_motion.py` 16 项（含 `scene_cloud`/`gear_cloud`/`dynamic`、点云/报告导出、米制换算与报告导出测试）、`backend/tests/test_sample_data.py` 4 项（示例数据包完整性与还原脚本）；全套 `python -m unittest discover -s backend\tests -t .` **106 项通过**。
 - 浏览器端到端验收：`scripts/verify_motion_demo.py`（`data/verification/motion/acceptance_result.json`，`status=passed`，控制台错误 0 / JS 异常 0 / 失败响应 0）：5 个真实用例 API 与 `cloud_scene.ply`/`cloud_gear.ply`/`dynamic.bin`/`dynamic_rgb.bin`/每关键帧点云均可访问（404 正确）；报告导出 JSON/CSV 200；导航进入 WebGL 3D 场景；**齿轮变化点云随转角旋转**（t=0.5 s −1.3° → t=18.6 s −50.7°）与图层开关正常；**车床变化点云区域级切换**（t=0.2 s 采样 #1 2492 pts → t=6.0 s 采样 #29 2598 pts，标注同步「真实颜色/旧位置已移除」）；齿轮默认正常 → 目标 1.2 rpm 检出「反转」→ 点击事件视频跳转 → 恢复默认正常 → 播放推进；车床/传送带/贴片机/工厂传送线用例加载场景点云、变化点云、3D 包围盒、事件与证据图，点击事件跳转（车床 1.877 s）、证据图放大关闭、参数实时重算（14→18→14、14→6）。
 - 截图：`data/verification/motion/01_motion_gear_case.png`、`02a_motion_gear_dynamic_t0.png`（t=0.5 s）、`02b_motion_gear_dynamic_t1.png`（t=18.6 s 已旋转）、`02c_motion_gear_scene_only.png`、`02_motion_gear_deviation_alarm.png`、`03_motion_object_case.png`、`03b_motion_object_dynamic_t1.png`、`03a_motion_object_dynamic_t6.png`（t=6.05 s 区域已移动）、`04_motion_evidence_modal.png`、`05_motion_object_last_case.png`。
 - 工程接入：`scripts/prepare_motion_demo_data.py --video <现场视频> --kind object|gear --zone/--roi --metric-length ...` 直接生成新用例；`/api/motion/cases/{id}/report`（JSON/CSV）导出报告；详见 `reports/motion_3d_demo.md` 第 8 节。

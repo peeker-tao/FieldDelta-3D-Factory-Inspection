@@ -443,6 +443,7 @@ export function ChangeScene({
   baselineUrl,
   rescanUrl,
   changesUrl,
+  matrices,
   view,
   regions,
   selectedRegionId,
@@ -455,6 +456,7 @@ export function ChangeScene({
   baselineUrl: string | null;
   rescanUrl: string | null;
   changesUrl: string | null;
+  matrices?: { baseline: number[][]; rescan: number[][] };
   view: ChangeViewMode;
   regions: ChangeRegion[];
   selectedRegionId: string | null;
@@ -776,13 +778,14 @@ export function ChangeScene({
             geometry.dispose();
             return;
           }
+          const transform = key === 'changes' ? undefined : matrices?.[key];
+          if (transform) geometry.applyMatrix4(new THREE.Matrix4().fromArray(transform.flat()).transpose());
           geometry.computeBoundingSphere();
-          const radius = Math.max(geometry.boundingSphere?.radius ?? 2.0, 0.2);
           const material = new THREE.PointsMaterial({
-            size: Math.max(radius / 620, 0.0035) * sizeFactor,
+            size: 2.1 * sizeFactor,
             vertexColors: geometry.hasAttribute('color'),
             color: geometry.hasAttribute('color') ? '#ffffff' : key === 'baseline' ? '#8fb9c4' : key === 'rescan' ? '#e2c27d' : '#ff7658',
-            sizeAttenuation: true,
+            sizeAttenuation: false,
             transparent: opacity < 1,
             opacity,
             depthWrite: opacity >= 1,
@@ -868,7 +871,7 @@ export function ChangeScene({
     return () => {
       cancelled = true;
     };
-  }, [baselineUrl, rescanUrl, changesUrl, emitCloudStatus]);
+  }, [baselineUrl, rescanUrl, changesUrl, matrices, emitCloudStatus]);
 
   useEffect(() => {
     applyViewVisibility('baseline', view);
@@ -1162,6 +1165,12 @@ export function ChangeInspectionPanel({
   const selectedRegion = activeRegions.find((item) => item.id === selectedRegionId) ?? null;
   const addedRegions = activeRegions.filter((item) => item.kind === 'added');
   const removedRegions = activeRegions.filter((item) => item.kind === 'removed');
+  const moveHints: Array<{added_region_id: string; removed_region_id: string; displacement_m: number; shape_overlap: number; delta_m: number[]}> = activeRun?.summary?.movement_hints ?? [];
+  const suggestion = moveHints.find(hint =>
+    [hint.added_region_id, hint.removed_region_id].includes(selectedRegion?.id ?? '') &&
+    !activeRegions.some(r => r.pair && [hint.added_region_id, hint.removed_region_id].includes(r.id))
+  );
+  useEffect(() => { setPairTargetId(''); }, [selectedRegionId, activeRun?.id]);
   const oppositeRegions = selectedRegion
     ? activeRegions.filter((item) => item.kind !== selectedRegion.kind)
     : [];
@@ -2291,7 +2300,7 @@ export function ChangeInspectionPanel({
               <a className="chip link" href={`${API}${activeRun.changes_ply_url}`} target="_blank" rel="noreferrer">changes.ply</a>
             )}
             {activeRun.preview_url && (
-              <a className="chip link" href={`${API}${activeRun.preview_url}`} target="_blank" rel="noreferrer">预览页</a>
+              <a className="chip link" href={`${API}${activeRun.preview_url}`} target="_blank" rel="noreferrer">双期点云复核</a>
             )}
           </div>
           {activeRun.status === 'completed' && !isOccRun && (
@@ -2443,6 +2452,13 @@ export function ChangeInspectionPanel({
               {(selectedRegion.pair || oppositeRegions.length > 0) && (
                 <div className="change-pair-box">
                   <b>一增一减同一次移位确认</b>
+                  {suggestion && <>
+                    <p>疑似平移 {suggestion.displacement_m.toFixed(3)} m · 形状重叠 {(100 * suggestion.shape_overlap).toFixed(1)}%</p>
+                    <small>从消失区到新增区 ΔXYZ（m） {suggestion.delta_m.join(', ')}。请核对物体身份。</small>
+                    <button type="button" className="tool-button" onClick={() => setPairTargetId(
+                      selectedRegion.kind === 'added' ? suggestion.removed_region_id : suggestion.added_region_id
+                    )}>选用建议配对</button>
+                  </>}
                   {selectedRegion.pair ? (
                     <small>
                       已确认与 {selectedRegion.pair.paired_region_id} 属于同一次移位 · 中心位移 {Number(selectedRegion.pair.displacement_m ?? 0).toFixed(3)} m

@@ -154,6 +154,8 @@ class ChangeAnalysisTests(unittest.TestCase):
         self.assertEqual(result["summary"]["removed_count"], 0)
         self.assertEqual(result["regions"], [])
         report = json.loads((ROOT / result["report_path"]).read_text(encoding="utf-8"))
+        self.assertEqual(report["noise_filter"]["exported_voxels"], 0)
+        self.assertIn(b"element vertex 0\n", (ROOT / result["changes_ply_path"]).read_bytes())
         self.assertEqual(report["added_candidates"], [])
         self.assertEqual(report["removed_candidates"], [])
         self.assertEqual(report["voxel_mm"], 20.0)
@@ -169,6 +171,10 @@ class ChangeAnalysisTests(unittest.TestCase):
         self.assertEqual(summary["added_count"], 1)
         self.assertEqual(summary["removed_count"], 1)
         self.assertEqual(summary["pending_count"], 0)
+        expected = sum(r["voxel_count"] for r in result["regions"])
+        cloud, _ = ci.load_ply(ROOT / result["changes_ply_path"])
+        self.assertEqual(len(cloud), expected)
+        self.assertEqual(expected, summary["added_points"] + summary["removed_points"])
         truth_a = np.asarray(self.station["truth"]["toolbox_a_center_m"])
         truth_b = np.asarray(self.station["truth"]["toolbox_b_center_m"])
         added = next(item for item in result["regions"] if item["kind"] == "added")
@@ -230,6 +236,7 @@ class ChangeAnalysisTests(unittest.TestCase):
 
     def test_occluded_rescan_marks_blind_region_pending(self) -> None:
         result = ci.analyze_pair(request_payload(OCCLUDED), "TEST-OCCLUDED")
+        self.assertEqual(result["summary"]["movement_hints"], [])
         self.assertEqual(result["summary"]["added_count"], 1)
         self.assertEqual(result["summary"]["removed_count"], 1)
         self.assertEqual(result["summary"]["pending_count"], 1)
@@ -240,6 +247,35 @@ class ChangeAnalysisTests(unittest.TestCase):
         self.assertIn("遮挡", added["visibility"]["status"] + added["pending_reason"])
         self.assertFalse(removed["pending_review"])
         self.assertTrue(removed["visibility"]["reasons"] == [])
+
+    def test_ambiguous_identical_shapes_get_no_automatic_pair(self):
+        from app.movement import suggest_moves
+        plane = np.indices((10, 10)).reshape(2, -1).T * 0.02
+        points = np.column_stack([plane, np.zeros(len(plane))])
+        items = [dict(id=str(i), kind=kind, observed_extent_m=[.18,.18,0.],
+                      center_m=[i,0,0], voxel_count=100,
+                      visibility=dict(status="visible", baseline_visible=True, rescan_visible=True))
+                 for i, kind in enumerate(["added","removed","removed"])]
+        clouds = {item["id"]: points + item["center_m"] for item in items}
+        self.assertEqual(len(suggest_moves(items[:2], clouds, .02)), 1)
+        self.assertFalse(suggest_moves(items, clouds, .02))
+        self.assertFalse(suggest_moves(items[:2], clouds, .02, enabled=False))
+
+    def test_rescan_geometry_fingerprint(self):
+        points = np.array([[1,2,3], [0,3,1], [1,2,3]], dtype=float)
+        other = points[::-1].copy()
+        other[1,0] = -0.0
+        self.assertEqual(ci._geometry_digest(points), ci._geometry_digest(other[[1,2,0]]))
+        other[0,1] += .001
+        self.assertNotEqual(ci._geometry_digest(points), ci._geometry_digest(other))
+
+    def test_components_follow_size_order_even_if_small_found_first(self):
+        csc, _ = ci._compare_module()
+        points = np.array([[.01,.01,.01],[.11,.01,.01],[.21,.01,.01],
+                           [1.01,.01,.01],[1.11,.01,.01]], dtype=np.float32)
+        accepted, report = csc.regions(points, .1, 2)
+        self.assertEqual([o["voxel_count"] for o in report], [3, 2])
+        self.assertTrue(np.allclose(accepted[:3].mean(axis=0),report[0]["center_m"]))
 
     def test_visibility_marks_single_view_evidence_as_pending(self) -> None:
         region = {
@@ -507,6 +543,9 @@ class ChangeAnalysisTests(unittest.TestCase):
                     / "data/changes/stations/toolbox-station-01/T2_change_rescan_toolbox_B.ply"
                 ).read_bytes()
             )
+            with self.assertRaises(ci.ChangeValidationError) as renamed:
+                ci.register_capture(dict(baseline_entry, point_cloud=fresh_cloud.resolve().relative_to(ROOT).as_posix()))
+            self.assertEqual(renamed.exception.code, "duplicate_rescan_source")
             same_batch = dict(
                 baseline_entry,
                 id="real-independent-test-batch",
@@ -769,6 +808,11 @@ class ChangeRunApiTests(unittest.TestCase):
         self.assertEqual(detail["status"], "completed", detail.get("error"))
         self.assertEqual(detail["progress"]["percent"], 100)
         self.assertEqual(len(detail["regions"]), 2)
+        hints = detail["summary"]["movement_hints"]
+        self.assertEqual(len(hints), 1)
+        self.assertAlmostEqual(hints[0]["displacement_m"], 1.0548, delta=.02)
+        self.assertFalse(detail["pairs"])
+        self.assertEqual(main.changes_run_report(detail["id"])["movement_hints"], hints)
         self.assertEqual(len(detail["record_ids"]), 2)
         self.assertTrue(detail["changes_ply_url"])
         self.assertTrue(detail["report_path"])

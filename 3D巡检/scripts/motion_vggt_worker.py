@@ -259,7 +259,8 @@ def main() -> None:
         depth_confidence=conf.astype(np.float32),
     )
     meta = {
-        "model": "facebook/VGGT-1B",
+        "model": ("facebook/VGGT-1B" if args.weights.resolve() ==
+                  (ROOT / "models" / "vggt-1b" / "model.pt").resolve() else "VGGT-1B/local"),
         "device": device,
         "pytorch": torch.__version__,
         "created_at": datetime.now(timezone.utc).isoformat(),

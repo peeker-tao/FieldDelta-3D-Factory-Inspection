@@ -4,9 +4,22 @@ $env:npm_config_cache = Join-Path $root '.npm-cache'
 $dist = Join-Path $root 'frontend\dist'
 $python = Join-Path $root '.venv\Scripts\python.exe'
 if (-not (Test-Path $python)) { & (Join-Path $PSScriptRoot 'setup_backend.ps1') }
-$npm = (Get-Command npm.cmd -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
-if (-not $npm) { throw '找不到 npm.cmd。' }
+# 仓库不随 Git 分发 data/：缺少首屏合成数据时自动生成，缺少运动演示数据时自动还原示例包。
+if (-not (Test-Path (Join-Path $root 'data\demo\scene.json'))) {
+	& $python (Join-Path $root 'scripts\generate_demo.py')
+}
+if (-not (Test-Path (Join-Path $root 'data\changes\registry.json'))) {
+	& $python (Join-Path $root 'scripts\generate_change_demo_data.py')
+}
+if (-not (Test-Path (Join-Path $root 'data\motion\registry.json'))) {
+	$sampleZip = Join-Path $root 'samples\motion-sample-data.zip'
+	if (Test-Path $sampleZip) {
+		& $python (Join-Path $PSScriptRoot 'restore_motion_sample.py')
+	}
+}
 if (-not (Test-Path (Join-Path $dist 'index.html'))) {
+	$npm = (Get-Command npm.cmd -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
+	if (-not $npm) { throw '找不到 npm.cmd，且缺少 frontend/dist 预构建产物。请安装 Node.js 20+ 后重试。' }
 	& (Join-Path $PSScriptRoot 'setup_frontend.ps1')
 	& $npm --prefix (Join-Path $root 'frontend') run build
 }

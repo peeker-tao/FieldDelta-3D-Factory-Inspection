@@ -10,7 +10,7 @@ __pycache__/
 # Node / 前端构建
 node_modules/
 .npm-cache/
-frontend/dist/
+# 3D巡检/frontend/dist 的预构建产物随仓库提供（约 1 MB），便于未安装 Node 时直接查看页面
 
 # 大体积模型、第三方库与运行数据
 3D巡检/models/

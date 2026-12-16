@@ -131,13 +131,15 @@ def comparison_classification(
         or rescan.get("same_period_group")
         or rescan.get("acquired_at")
     )
-    different_acquisition = True
+    different_acquisition = False
     if baseline_acq and rescan_acq:
         different_acquisition = str(baseline_acq) != str(rescan_acq)
     if baseline.get("acquisition_id") and rescan.get("acquisition_id"):
         different_acquisition = baseline.get("acquisition_id") != rescan.get(
             "acquisition_id"
         )
+    if baseline.get("same_period_group") and baseline.get("same_period_group") == rescan.get("same_period_group"):
+        different_acquisition = False
     if baseline.get("point_cloud") and rescan.get("point_cloud"):
         if str(baseline.get("point_cloud")) == str(rescan.get("point_cloud")):
             different_acquisition = False
@@ -158,7 +160,7 @@ def comparison_classification(
     if not rescan_independent:
         reasons.append("复扫期不是独立复扫采集")
     if not different_acquisition:
-        reasons.append("两次输入来自同一采集批次或同一文件")
+        reasons.append("两次输入来自同一采集批次、同一文件或缺少独立批次依据")
     return {
         "kind": COMPARISON_SAME_PERIOD,
         "label": "同一期几何对照",
@@ -1523,6 +1525,15 @@ def render_evidence_image(
 # Precheck + analysis
 
 
+def _geometry_digest(points: np.ndarray) -> str:
+    """Ignore vertex order, file headers and paint when checking for rescan reuse."""
+    import hashlib
+    xyz = np.array(points, dtype="<f8", order="C", copy=True)
+    xyz[xyz == 0] = 0.0  # canonicalize negative zero
+    order = np.lexsort((xyz[:, 2], xyz[:, 1], xyz[:, 0]))
+    return hashlib.sha256(xyz[order]).hexdigest()
+
+
 def _load_and_check(
     config: dict[str, Any], progress: ProgressCallback | None = None
 ) -> dict[str, Any]:
@@ -1555,6 +1566,17 @@ def _load_and_check(
     if not len(base_points_raw) or not len(rescan_points_raw):
         raise ChangeValidationError(
             "加载点云", "点云为空，无法比较", code="empty_cloud"
+        )
+    fingerprints = {
+        "method": "SHA-256 sorted XYZ float64 little-endian, raw input coordinates",
+        "baseline": _geometry_digest(base_points_raw),
+        "rescan": _geometry_digest(rescan_points_raw),
+    }
+    if (config["comparison"]["is_field_two_period"]
+            and fingerprints["baseline"] == fingerprints["rescan"]):
+        raise ChangeValidationError(
+            "独立复扫检查", "两期原始点坐标完全一致，请核对采集来源并提供独立复扫。",
+            code="duplicate_rescan_source",
         )
     base_points = _apply_matrix(base_points_raw, config["baseline_matrix"])
     rescan_points_own = _apply_matrix(rescan_points_raw, config["rescan_matrix"])
@@ -1606,11 +1628,16 @@ def _load_and_check(
         max_p90_m=params["max_registration_p90_m"],
     )
     rescan_points = _apply_matrix(rescan_points_own, matrix)
+    registration["display_matrices"] = {
+        "baseline": config["baseline_matrix"].tolist(),
+        "rescan": (matrix @ config["rescan_matrix"]).tolist(),
+    }
     registration["capture_transforms"] = {
         "baseline": config["baseline_transform"] or {"type": "identity"},
         "rescan": config["rescan_transform"] or {"type": "identity"},
     }
     return {
+        "geometry_fingerprints": fingerprints,
         "base_points": base_points,
         "base_colors": base_colors,
         "rescan_points": rescan_points,
@@ -1827,12 +1854,12 @@ def analyze_pair(
     added_mask = inside_current & csc.unmatched(current_cloud, base_cloud, tolerance_m)
     removed_points = base_cloud[removed_mask]
     added_points = current_cloud[added_mask]
-    stable = current_cloud[inside_current]
     stamp("bidirectional_match_ms", mark)
 
     tick("连通区域聚合与编号", 70, "聚合同类候选并筛选最小区域")
-    _, removed_regions = csc.regions(removed_points, voxel_m, minimum)
-    _, added_regions = csc.regions(added_points, voxel_m, minimum)
+    raw_counts = {"removed": len(removed_points), "added": len(added_points)}
+    removed_points, removed_regions = csc.regions(removed_points, voxel_m, minimum)
+    added_points, added_regions = csc.regions(added_points, voxel_m, minimum)
     regions: list[dict[str, Any]] = []
     for index, region in enumerate(added_regions):
         regions.append(
@@ -1888,6 +1915,20 @@ def analyze_pair(
             config["occluded_rois"],
         )
 
+    from .movement import assign_components, suggest_moves
+
+    if (occupancy_result or {}).get("need_rescan"):
+        # The occupancy gate rejected the coordinate frame. Suppress PLY as well.
+        added_points, removed_points = added_points[:0], removed_points[:0]
+        added_station, removed_station = added_station[:0], removed_station[:0]
+        added_regions, removed_regions = [], []
+    components = assign_components(regions, added_station, removed_station)
+    movement_hints = suggest_moves(
+        regions, components, voxel_m,
+        enabled=(registration["quality"] == "ok" and params.get("visibility_check", True)
+                 and not (occupancy_result or {}).get("need_rescan")
+                 and comparison["kind"] != COMPARISON_SAME_PERIOD),
+    )
     tick(
         "渲染证据与写入结果",
         86,
@@ -1930,14 +1971,7 @@ def analyze_pair(
         watermark = "SAME-PERIOD GEOMETRY COMPARISON - NOT REAL CHANGE"
     for region in regions:
         region_tag = region["id"]
-        bbox_lo = np.asarray(region["min_m"], dtype=np.float64) - 0.02
-        bbox_hi = np.asarray(region["max_m"], dtype=np.float64) + 0.02
-        source = added_station if region["kind"] == "added" else removed_station
-        if len(source):
-            in_box = ((source >= bbox_lo) & (source <= bbox_hi)).all(axis=1)
-            highlight_points = source[in_box]
-        else:
-            highlight_points = np.zeros((0, 3), dtype=np.float64)
+        highlight_points = components[region_tag]
         color = (255, 118, 88) if region["kind"] == "added" else (82, 216, 229)
         baseline_image = evidence_dir / f"{region_tag}_baseline.png"
         rescan_image = evidence_dir / f"{region_tag}_rescan.png"
@@ -2015,6 +2049,8 @@ def analyze_pair(
             "min_m": region["min_m"],
             "max_m": region["max_m"],
             "voxel_count": region["voxel_count"],
+            "ply_offset": region["ply_offset"],
+            "observed_extent_m": region["observed_extent_m"],
             "params": region["params"],
             "review_status": region["review_status"],
             "pending_review": region["pending_review"],
@@ -2034,6 +2070,14 @@ def analyze_pair(
         item for item in report_regions if item["type"] == "removed"
     ]
     report = {
+        "geometry_fingerprints": prepared["geometry_fingerprints"],
+        "movement_hints": movement_hints,
+        "movement_note": "仅对双期可见且平移后形状相似的区域提出假设，重叠率不是概率。尺寸为可观测变化范围。PLY 从 ply_offset 开始连续 voxel_count 个顶点，起点为 0。人工确认另见 pairs。",
+        "noise_filter": {
+            "unmatched_before_filter": raw_counts,
+            "discarded_voxels": sum(raw_counts.values()) - len(removed_points) - len(added_points),
+            "exported_voxels": len(removed_points) + len(added_points),
+        },
         "before": baseline_public.get("point_cloud"),
         "after": rescan_public.get("point_cloud"),
         "roi_m": roi,
@@ -2101,18 +2145,15 @@ def analyze_pair(
     changes_ply = run_dir / "changes.ply"
     csc.write_change_ply(changes_ply, origin, added_points, removed_points)
     preview_path = run_dir / "index.html"
-    csc.preview(
-        preview_path,
-        stable,
-        added_points,
-        removed_points,
-        [len(added_regions), len(removed_regions)],
-    )
+    from .pair_review import write_review
+    write_review(preview_path, report, (base_points, base_colors),
+                 (rescan_points, rescan_colors), components)
     stamp("evidence_and_write_ms", mark)
 
     duration_ms = round((time.time() - started) * 1000.0, 1)
     pending_count = sum(1 for region in regions if region["pending_review"])
     summary = {
+        "movement_hints": movement_hints,
         "added_count": len(added_regions),
         "removed_count": len(removed_regions),
         "candidate_count": len(regions),
@@ -2220,6 +2261,8 @@ def register_capture(entry: dict[str, Any]) -> dict[str, Any]:
         )
     resolved = _resolve_data_file(point_cloud)
     points, _ = load_ply(resolved)
+    if not len(points) or not np.isfinite(points).all():
+        raise ChangeValidationError("采集清单", "点云为空或坐标无效", code="invalid_cloud")
     boxes = [
         [
             float(points[:, 0].min()),
@@ -2236,6 +2279,7 @@ def register_capture(entry: dict[str, Any]) -> dict[str, Any]:
     synthetic = bool(entry.get("synthetic", False))
     independent_rescan = bool(entry.get("independent_rescan", False))
     if independent_rescan and not synthetic:
+        digest = _geometry_digest(points)
         for existing in registry["captures"]:
             if (
                 existing.get("station_id") != station_id
@@ -2276,6 +2320,13 @@ def register_capture(entry: dict[str, Any]) -> dict[str, Any]:
                         }
                     ],
                     code="not_independent_rescan",
+                )
+            if (existing_resolved is not None and existing_resolved.is_file()
+                    and existing_resolved.stat().st_size == resolved.stat().st_size
+                    and _geometry_digest(load_ply(existing_resolved)[0]) == digest):
+                raise ChangeValidationError(
+                    "采集清单", f"点坐标与已有采集 {existing.get('id')} 完全相同",
+                    code="duplicate_rescan_source",
                 )
     record = {
         "id": capture_id,
