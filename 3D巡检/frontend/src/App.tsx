@@ -10,19 +10,23 @@ import {
   Check,
   ChevronRight,
   CircleHelp,
+  Cuboid,
   Download,
   Eye,
   Gauge,
   Layers3,
+  LayoutDashboard,
   LoaderCircle,
   MapPin,
   Maximize2,
   Orbit,
   Radio,
   RefreshCw,
+  ScanLine,
   Search,
   ShieldCheck,
   Thermometer,
+  Video,
   Waves,
 } from 'lucide-react';
 import { VggtFilterPanel, presetToFilter } from './vggt';
@@ -33,6 +37,12 @@ import { ChangeInspectionPanel, ChangeScene } from './change';
 import type { ChangeCatalog, ChangeRunDetail, ChangeRunSummary, ChangeViewMode } from './change';
 import { MotionWorkspace } from './motion';
 import { EmbeddedDemo } from './embed';
+import type { EmbeddedDemoName } from './embed';
+import { AnomalyIrWorkspace, AnomalyVisWorkspace } from './anomaly';
+import { ANOMALY_TABS, MOTION_TABS, OverviewPage, PillarTabs, RECONSTRUCT_TABS } from './overview';
+import type { AnomalyTab, AppMode, MotionTab, PillarTab, ReconstructTab } from './overview';
+import { cleanPointCloudGeometry } from './cloudClean';
+import type { CloudCleanStats } from './cloudClean';
 
 type Point = [number, number, number];
 type Device = { id: string; name: string; kind: string; state: string; position: Point; color: string };
@@ -87,6 +97,7 @@ type CameraPreset = {
   min_distance?: number;
   max_distance?: number;
   radius_m?: number;
+  note?: string;
 };
 type Scene = {
   title: string;
@@ -135,6 +146,7 @@ type CloudStatus = {
   status: 'loading' | 'ready' | 'error';
   url: string;
   message?: string;
+  clean?: CloudCleanStats;
 };
 type DecodedVggtCandidates = {
   count: number;
@@ -160,9 +172,56 @@ type GearVisual = {
   bodyMats: THREE.MeshStandardMaterial[];
   markerMat: THREE.MeshStandardMaterial;
   glow: THREE.Mesh;
+  label: THREE.Sprite | null;
   radius: number;
   lastHighlight: boolean | null;
 };
+
+/* Point-cloud shader: round screen-space dots with a clamped pixel size so the
+   cloud stays readable from both the room overview and the close-up interior
+   view; colors stay in their stored sRGB look (no washed-out double gamma) and
+   far points fade softly into the background. */
+const CLOUD_VERTEX_SHADER = `
+  attribute vec3 color;
+  uniform float uSize;
+  uniform float uScale;
+  uniform float uMinPx;
+  uniform float uMaxPx;
+  uniform float uFogNear;
+  uniform float uFogFar;
+  varying vec3 vColor;
+  varying float vFog;
+  void main() {
+    vColor = color;
+    vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+    gl_Position = projectionMatrix * mvPosition;
+    float dist = max(-mvPosition.z, 0.05);
+    gl_PointSize = clamp(uSize * uScale / dist, uMinPx, uMaxPx);
+    vFog = smoothstep(uFogNear, uFogFar, dist);
+  }
+`;
+const CLOUD_FRAGMENT_SHADER = `
+  uniform vec3 uFogColor;
+  uniform float uBrightness;
+  uniform float uSaturation;
+  varying vec3 vColor;
+  varying float vFog;
+  vec3 linearToSrgb(vec3 c) {
+    vec3 lo = c * 12.92;
+    vec3 hi = 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055;
+    return mix(hi, lo, step(c, vec3(0.0031308)));
+  }
+  void main() {
+    vec2 p = gl_PointCoord - 0.5;
+    if (dot(p, p) > 0.25) discard;
+    vec3 c = vColor;
+    float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    c = mix(vec3(lum), c, uSaturation) * uBrightness;
+    c = mix(c, uFogColor, vFog);
+    gl_FragColor = vec4(linearToSrgb(c), 1.0);
+  }
+`;
+const CLOUD_FOG_COLOR = new THREE.Color('#0a1b2a');
 function decodeVggtCandidates(buffer: ArrayBuffer, info: VggtCandidatesInfo): DecodedVggtCandidates {
   const plane = (name: string) => {
     const item = info.arrays.find((array) => array.name === name);
@@ -269,6 +328,7 @@ function SceneView({
   gearFocus,
   onGearClick,
   autoRotate,
+  viewMode,
 }: {
   scene: Scene | null;
   selected: AlertRecord | null;
@@ -285,6 +345,7 @@ function SceneView({
   gearFocus: { deviceId: string; nonce: number } | null;
   onGearClick: (deviceId: string) => void;
   autoRotate: boolean;
+  viewMode: 'fit' | 'interior';
 }) {
   const host = useRef<HTMLDivElement>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
@@ -305,6 +366,7 @@ function SceneView({
   const layerRef = useRef(layer);
   const sceneRef = useRef<Scene | null>(scene);
   const geometryCacheRef = useRef<Record<string, THREE.BufferGeometry>>({});
+  const geometryCleanRef = useRef<Record<string, CloudCleanStats>>({});
   const activeGeometryRef = useRef<THREE.BufferGeometry | null>(null);
   const fitRadiusRef = useRef<number>(1);
   const fitGeometryRef = useRef<(geometry: THREE.BufferGeometry) => void>(() => undefined);
@@ -322,6 +384,8 @@ function SceneView({
   const gearPoseRefHolder = useRef(gearPoseRef);
   const gearDevicesRef = useRef(gearDevices);
   const cloudStateRef = useRef<CloudStatus | null>(null);
+  const viewModeRef = useRef<'fit' | 'interior'>(viewMode);
+  const cloudScaleUniform = useRef<{ value: number }>({ value: 350 });
   const [candidateVersion, setCandidateVersion] = useState(0);
   const [cloudState, setCloudState] = useState<CloudStatus | null>(null);
   onSelectRef.current = onSelect;
@@ -334,6 +398,7 @@ function SceneView({
   sceneRef.current = scene;
   gearPoseRefHolder.current = gearPoseRef;
   gearDevicesRef.current = gearDevices;
+  viewModeRef.current = viewMode;
   const reportCloudStatus = useCallback((status: CloudStatus) => {
     const previous = cloudStateRef.current;
     if (
@@ -341,7 +406,9 @@ function SceneView({
       previous.layer === status.layer &&
       previous.status === status.status &&
       previous.url === status.url &&
-      previous.message === status.message
+      previous.message === status.message &&
+      previous.clean?.kept === status.clean?.kept &&
+      previous.clean?.raw === status.clean?.raw
     ) {
       return;
     }
@@ -372,7 +439,7 @@ function SceneView({
     const preset = sceneRef.current?.demo ? undefined : sceneRef.current?.camera_preset;
     const presetPosition = Array.isArray(preset?.position) && preset?.position.length === 3 ? preset.position : null;
     const presetTarget = Array.isArray(preset?.target) && preset?.target.length === 3 ? preset.target : null;
-    if (presetPosition && presetTarget) {
+    if (presetPosition && presetTarget && viewModeRef.current === 'interior') {
       // Scene-provided interior view (e.g. room reconstructions): keep the camera
       // inside the reconstructed volume so orbiting never leaves the shell.
       const presetRadius = Number(preset?.radius_m ?? radius);
@@ -388,12 +455,12 @@ function SceneView({
       return;
     }
     controls.target.copy(center);
-    camera.position.copy(center).add(new THREE.Vector3(radius * 1.45, radius * 0.95, radius * 1.65));
+    camera.position.copy(center).add(new THREE.Vector3(radius * 1.62, radius * 1.12, radius * 1.9));
     camera.near = Math.max(radius / 1000, 0.0005);
     camera.far = Math.max(radius * 80, camera.near * 1000);
     camera.updateProjectionMatrix();
-    controls.minDistance = radius * 0.01;
-    controls.maxDistance = radius * 14;
+    controls.minDistance = radius * 0.03;
+    controls.maxDistance = radius * 5;
     controls.update();
   }, [cancelFocusAnimation]);
   fitGeometryRef.current = fitGeometry;
@@ -444,10 +511,33 @@ function SceneView({
   }, [cancelFocusAnimation]);
   focusCameraRef.current = focusCamera;
 
+  // Switching between the overall establishing view and the interior patrol view.
+  useEffect(() => {
+    viewModeRef.current = viewMode;
+    if (activeGeometryRef.current) fitGeometryRef.current(activeGeometryRef.current);
+  }, [viewMode]);
+
   useEffect(() => {
     if (!host.current) return;
     const root = new THREE.Scene();
-    root.background = new THREE.Color('#08131d');
+    const bgCanvas = document.createElement('canvas');
+    bgCanvas.width = 8;
+    bgCanvas.height = 256;
+    const bgCtx = bgCanvas.getContext('2d');
+    let bgTexture: THREE.CanvasTexture | null = null;
+    if (bgCtx) {
+      const gradient = bgCtx.createLinearGradient(0, 0, 0, 256);
+      gradient.addColorStop(0, '#0e2537');
+      gradient.addColorStop(0.55, '#0a1a29');
+      gradient.addColorStop(1, '#040b12');
+      bgCtx.fillStyle = gradient;
+      bgCtx.fillRect(0, 0, 8, 256);
+      bgTexture = new THREE.CanvasTexture(bgCanvas);
+      bgTexture.colorSpace = THREE.SRGBColorSpace;
+      root.background = bgTexture;
+    } else {
+      root.background = new THREE.Color('#08131d');
+    }
     const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 100);
     camera.position.set(6.6, 5.2, 8.5);
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
@@ -562,6 +652,7 @@ function SceneView({
       renderer.setSize(width, height, false);
       camera.aspect = width / Math.max(height, 1);
       camera.updateProjectionMatrix();
+      cloudScaleUniform.current.value = Math.max(renderer.domElement.height * 0.5, 1);
     };
     const observer = new ResizeObserver(resize);
     observer.observe(host.current);
@@ -632,6 +723,7 @@ function SceneView({
           item.markerMat.emissiveIntensity = highlight ? 1.25 : 0.45;
         }
         item.glow.visible = highlight;
+        if (item.label) item.label.visible = highlight;
         if (highlight) {
           const scale = 1 + 0.055 * Math.sin(nowMs / 160);
           item.glow.scale.set(scale, scale, scale);
@@ -658,6 +750,8 @@ function SceneView({
       controls.dispose();
       Object.values(geometryCacheRef.current).forEach((geometry) => geometry.dispose());
       geometryCacheRef.current = {};
+      geometryCleanRef.current = {};
+      bgTexture?.dispose();
       renderer.dispose();
       renderer.domElement.remove();
     };
@@ -667,11 +761,16 @@ function SceneView({
     if (!scene) return;
     devicesRef.current = scene.devices ?? [];
     if (roomRef.current) roomRef.current.visible = scene.demo;
-    if (gridRef.current) gridRef.current.visible = scene.demo;
+    if (gridRef.current) {
+      gridRef.current.visible = true;
+      gridRef.current.position.y = scene.demo ? 0 : -0.02;
+      (gridRef.current.material as THREE.Material).opacity = scene.demo ? 0.45 : 0.26;
+    }
     if (axesRef.current) axesRef.current.visible = scene.demo;
     if (!scene.demo) {
       Object.values(geometryCacheRef.current).forEach((geometry) => geometry.dispose());
       geometryCacheRef.current = {};
+      geometryCleanRef.current = {};
       activeGeometryRef.current = null;
     }
     if (scene.demo) {
@@ -709,15 +808,34 @@ function SceneView({
       if (disposed) return;
       reportCloudStatus(status);
     };
-    const addPoints = (geometry: THREE.BufferGeometry, isLidar: boolean) => {
+    const addPoints = (geometry: THREE.BufferGeometry, isLidar: boolean, clean?: CloudCleanStats) => {
       if (disposed) return;
       geometry.computeBoundingSphere();
       const radius = Math.max(geometry.boundingSphere?.radius ?? 1, 0.05);
-      const material = scene.demo
-        ? new THREE.PointsMaterial({ size: 0.035, vertexColors: true, transparent: true, opacity: 0.85, sizeAttenuation: true })
-        : isLidar
-          ? new THREE.PointsMaterial({ size: Math.max(radius / 560, 0.003), vertexColors: geometry.hasAttribute('color'), sizeAttenuation: true })
-          : new THREE.PointsMaterial({ size: Math.max(radius / 700, 0.001), vertexColors: true, sizeAttenuation: true });
+      const pointMaterial = (): THREE.Material => {
+        if (scene.demo) {
+          return new THREE.PointsMaterial({ size: 0.035, vertexColors: true, transparent: true, opacity: 0.85, sizeAttenuation: true });
+        }
+        return new THREE.ShaderMaterial({
+          uniforms: {
+            // Bigger dots so the 10% LiDAR sample and the VGGT cloud read as solid
+            // surfaces from the room overview; near-camera scaling stays modest so
+            // the interior patrol view does not turn into blobs (see cloudClean.ts).
+            uSize: { value: isLidar ? Math.max(radius / 420, 0.006) : Math.max(radius / 420, 0.004) },
+            uScale: cloudScaleUniform.current,
+            uMinPx: { value: isLidar ? 2.2 : 2.0 },
+            uMaxPx: { value: isLidar ? 7 : 6.5 },
+            uFogNear: { value: radius * 1.7 },
+            uFogFar: { value: radius * 7 },
+            uFogColor: { value: CLOUD_FOG_COLOR.clone() },
+            uBrightness: { value: isLidar ? 1.1 : 1.14 },
+            uSaturation: { value: isLidar ? 1.22 : 1.18 },
+          },
+          vertexShader: CLOUD_VERTEX_SHADER,
+          fragmentShader: CLOUD_FRAGMENT_SHADER,
+        });
+      };
+      const material = pointMaterial();
       const points = new THREE.Points(geometry, material);
       points.name = isLidar ? 'lidar-reference-points' : 'vggt-scene-points';
       pointGroup.add(points);
@@ -726,7 +844,7 @@ function SceneView({
         // Set camera range from the loaded geometry before any marker focus runs.
         fitGeometryRef.current(geometry);
       }
-      updateStatus({ layer: key, status: 'ready', url });
+      updateStatus({ layer: key, status: 'ready', url, clean });
     };
     const url = scene.demo
       ? `${API}/api/scene/point-cloud`
@@ -742,7 +860,7 @@ function SceneView({
     if (retryRequested) retryHandledRef.current = retryKey;
     if (cached && !retryRequested) {
       updateStatus({ layer: key, status: 'loading', url });
-      addPoints(cached, key === 'lidar');
+      addPoints(cached, key === 'lidar', geometryCleanRef.current[key]);
       return () => {
         disposed = true;
         cancelFocusAnimation();
@@ -754,6 +872,7 @@ function SceneView({
       // Retry requested: drop cached geometry and reload from the server.
       cached.dispose();
       delete geometryCacheRef.current[key];
+      delete geometryCleanRef.current[key];
     }
     updateStatus({ layer: key, status: 'loading', url });
     new PLYLoader().load(
@@ -763,8 +882,13 @@ function SceneView({
           geometry.dispose();
           return;
         }
-        geometryCacheRef.current[key] = geometry;
-        addPoints(geometry, key === 'lidar');
+        // Drop stray noise (far specks / isolated dots / floating fragments)
+        // before caching so the fit view, markers and markers share the same
+        // cleaned cloud; intact structures are kept.
+        const cleaned = cleanPointCloudGeometry(geometry);
+        geometryCacheRef.current[key] = cleaned.geometry;
+        geometryCleanRef.current[key] = cleaned.stats;
+        addPoints(cleaned.geometry, key === 'lidar', cleaned.stats);
       },
       undefined,
       (error) => {
@@ -921,7 +1045,7 @@ function SceneView({
       }
     }
     const radius = Number(info.bbox_display_m?.radius ?? 2);
-    const pointSize = Math.max(radius / 520, 0.0012);
+    const pointSize = Math.max(radius / 240, 0.0024);
     const singleOpacity = Math.max(0.1, Math.min(0.8, Number(info.presets?.find((preset) => preset.id === 'complete')?.single_view_opacity ?? 0.3)));
     const addPointsObject = (positions: Float32Array, colors: Uint8Array, used: number, opacity: number, name: string) => {
       if (!used) return;
@@ -988,11 +1112,11 @@ function SceneView({
       if (axis.lengthSq() < 1e-6) axis.set(0, 0, 1);
       axis.normalize();
       group.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), axis);
-      const bodyMat = new THREE.MeshStandardMaterial({ color: '#6f939a', roughness: 0.55, metalness: 0.35 });
-      const toothMat = new THREE.MeshStandardMaterial({ color: '#5d7f87', roughness: 0.62, metalness: 0.35 });
-      const hubMat = new THREE.MeshStandardMaterial({ color: '#b7c9cc', roughness: 0.4, metalness: 0.6 });
+      const bodyMat = new THREE.MeshStandardMaterial({ color: '#6f939a', roughness: 0.55, metalness: 0.35, transparent: true, opacity: 0.62, depthWrite: false });
+      const toothMat = new THREE.MeshStandardMaterial({ color: '#5d7f87', roughness: 0.62, metalness: 0.35, transparent: true, opacity: 0.62, depthWrite: false });
+      const hubMat = new THREE.MeshStandardMaterial({ color: '#b7c9cc', roughness: 0.4, metalness: 0.6, transparent: true, opacity: 0.72, depthWrite: false });
       const markerMat = new THREE.MeshStandardMaterial({ color: '#ff9f43', roughness: 0.35, metalness: 0.2, emissive: '#ff8c1a', emissiveIntensity: 0.45 });
-      const mountMat = new THREE.MeshStandardMaterial({ color: '#263942', roughness: 0.8, metalness: 0.2 });
+      const mountMat = new THREE.MeshStandardMaterial({ color: '#263942', roughness: 0.8, metalness: 0.2, transparent: true, opacity: 0.55, depthWrite: false });
       const rotor = new THREE.Group();
       group.add(rotor);
       const bodyGeo = new THREE.CylinderGeometry(radius * 0.62, radius * 0.62, 0.07, 36);
@@ -1030,6 +1154,7 @@ function SceneView({
       canvas.width = 256;
       canvas.height = 64;
       const ctx = canvas.getContext('2d');
+      let label: THREE.Sprite | null = null;
       if (ctx) {
         ctx.fillStyle = 'rgba(6,16,24,0.82)';
         ctx.fillRect(0, 0, 256, 64);
@@ -1044,8 +1169,10 @@ function SceneView({
         const texture = new THREE.CanvasTexture(canvas);
         const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: false }));
         sprite.position.set(0, radius * 1.42, 0.05);
-        sprite.scale.set(0.62, 0.155, 1);
+        sprite.scale.set(0.48, 0.12, 1);
+        sprite.visible = false;
         group.add(sprite);
+        label = sprite;
       }
       group.traverse((child) => { child.userData.gearDeviceId = device.id; });
       gearRoot.add(group);
@@ -1055,6 +1182,7 @@ function SceneView({
         bodyMats: [bodyMat, toothMat, hubMat],
         markerMat,
         glow,
+        label,
         radius,
         lastHighlight: null,
       };
@@ -1797,6 +1925,38 @@ function EvidenceDetail({
   );
 }
 
+type RouteState = { mode: AppMode; reconstruct: ReconstructTab; motion: MotionTab; anomaly: AnomalyTab };
+
+function parseRoute(): RouteState {
+  const fallback: RouteState = { mode: 'overview', reconstruct: 'vggt', motion: 'video', anomaly: 'ir' };
+  if (typeof window === 'undefined') return fallback;
+  const params = new URLSearchParams(window.location.search);
+  const mode = params.get('mode');
+  const tab = params.get('tab');
+  let next: RouteState = { ...fallback };
+  if (mode === 'change' || mode === 'occupancy') next = { ...next, mode: 'anomaly', anomaly: 'occupancy' };
+  else if (mode === 'thermal') next = { ...next, mode: 'anomaly', anomaly: 'thermal3d' };
+  else if (mode === 'vis') next = { ...next, mode: 'anomaly', anomaly: 'vis' };
+  else if (mode === 'ir') next = { ...next, mode: 'anomaly', anomaly: 'ir' };
+  else if (mode === 'inspect') next = { ...next, mode: 'reconstruct', reconstruct: 'vggt' };
+  else if (mode === 'rgbd') next = { ...next, mode: 'reconstruct', reconstruct: params.get('sample') === 'office' ? 'rgbd' : 'industrial' };
+  else if (mode === 'industrial') next = { ...next, mode: 'reconstruct', reconstruct: 'industrial' };
+  else if (mode === 'factory') next = { ...next, mode: 'reconstruct', reconstruct: 'factory' };
+  else if (mode === 'motion') next = { ...next, mode: 'motion', motion: 'video' };
+  else if (mode === 'gear') next = { ...next, mode: 'motion', motion: 'gear' };
+  else if (mode === 'iris') next = { ...next, mode: 'motion', motion: 'iris' };
+  else if (mode === 'arm') next = { ...next, mode: 'motion', motion: 'arm' };
+  else if (mode === 'rh20t') next = { ...next, mode: 'motion', motion: 'rh20t' };
+  else if (mode === 'reconstruct' || mode === 'motion' || mode === 'anomaly' || mode === 'overview') next = { ...next, mode };
+  if (next.mode === 'reconstruct' && (tab === 'vggt' || tab === 'factory' || tab === 'industrial' || tab === 'rgbd')) next.reconstruct = tab;
+  if (next.mode === 'motion' && (tab === 'video' || tab === 'gear' || tab === 'iris' || tab === 'rh20t' || tab === 'arm')) next.motion = tab;
+  if (next.mode === 'anomaly') {
+    if (tab === 'ir' || tab === 'vis' || tab === 'occupancy' || tab === 'thermal3d') next.anomaly = tab;
+    else if (tab === 'thermal') next.anomaly = 'thermal3d';
+  }
+  return next;
+}
+
 function App() {
   const [scene, setScene] = useState<Scene | null>(null);
   const [records, setRecords] = useState<AlertRecord[]>([]);
@@ -1814,7 +1974,13 @@ function App() {
   const [query, setQuery] = useState('');
   const [focus, setFocus] = useState(0);
   const [resetKey, setResetKey] = useState(0);
+  const [sceneViewMode, setSceneViewMode] = useState<'fit' | 'interior'>('fit');
   const [autoRotate, setAutoRotate] = useState(false);
+  const loadedSceneId = scene?.scene_id ?? '';
+  // A different scene starts from the overall establishing view again.
+  useEffect(() => {
+    setSceneViewMode('fit');
+  }, [loadedSceneId]);
   const [twoFrameA, setTwoFrameA] = useState(0);
   const [twoFrameB, setTwoFrameB] = useState(1);
   const [twoPixelA, setTwoPixelA] = useState<[number, number] | null>(null);
@@ -1827,12 +1993,39 @@ function App() {
   const [pendingRetry, setPendingRetry] = useState<{ label: string; run: () => void } | null>(null);
   const [vggtFilter, setVggtFilter] = useState<VggtFilter>({ preset: 'balanced', tolerance: 0.05, minSupport: 1, minNeighbors: 20 });
   const [vggtStats, setVggtStats] = useState<VggtStats | null>(null);
-  const [officeSample, setOfficeSample] = useState(() => typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('sample') === 'office');
-  const [appMode, setAppMode] = useState<'inspect' | 'change' | 'motion' | 'iris' | 'rgbd' | 'arm'>(() => {
-    if (typeof window === 'undefined') return 'change';
-    const mode = new URLSearchParams(window.location.search).get('mode');
-    return mode === 'arm' || mode === 'rgbd' || mode === 'iris' || mode === 'motion' || mode === 'inspect' || mode === 'change' ? mode : 'change';
-  });
+  const [route] = useState(parseRoute);
+  const [appMode, setAppMode] = useState<AppMode>(route.mode);
+  const [reconstructTab, setReconstructTab] = useState<ReconstructTab>(route.reconstruct);
+  const [motionTab, setMotionTab] = useState<MotionTab>(route.motion);
+  const [anomalyTab, setAnomalyTab] = useState<AnomalyTab>(route.anomaly);
+
+  const navigate = useCallback((mode: AppMode, options?: { tab?: string }) => {
+    const tab = options?.tab;
+    setAppMode(mode);
+    let resolvedTab: string | undefined;
+    if (mode === 'reconstruct') {
+      const next = (tab === 'factory' || tab === 'industrial' || tab === 'rgbd' ? tab : 'vggt') as ReconstructTab;
+      setReconstructTab(next);
+      resolvedTab = next;
+    } else if (mode === 'motion') {
+      const next = (tab === 'gear' || tab === 'iris' || tab === 'rh20t' || tab === 'arm' ? tab : 'video') as MotionTab;
+      setMotionTab(next);
+      resolvedTab = next;
+    } else if (mode === 'anomaly') {
+      const next = (tab === 'vis' || tab === 'occupancy' || tab === 'thermal3d' || tab === 'thermal' ? (tab === 'thermal' ? 'thermal3d' : tab) : 'ir') as AnomalyTab;
+      setAnomalyTab(next);
+      resolvedTab = next;
+    }
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams();
+      if (mode !== 'overview') {
+        params.set('mode', mode);
+        if (resolvedTab) params.set('tab', resolvedTab);
+      }
+      const query = params.toString();
+      window.history.replaceState(null, '', `${window.location.pathname}${query ? `?${query}` : ''}`);
+    }
+  }, []);
   const [changeCatalog, setChangeCatalog] = useState<ChangeCatalog | null>(null);
   const [changeRuns, setChangeRuns] = useState<ChangeRunSummary[]>([]);
   const [activeChangeRun, setActiveChangeRun] = useState<ChangeRunDetail | null>(null);
@@ -2063,6 +2256,7 @@ function App() {
   };
 
   const handleGearRecordSelect = async (record: AlertRecord) => {
+    navigate('motion', { tab: 'gear' });
     const gear = record.details?.gear as Record<string, any> | undefined;
     setGearFocus({ deviceId: record.device_id, nonce: ++gearFocusNonceRef.current });
     const runId = typeof gear?.run_id === 'string' ? gear.run_id : null;
@@ -2078,9 +2272,11 @@ function App() {
   };
 
   const handleGearClick = async (deviceId: string) => {
+    navigate('motion', { tab: 'gear' });
     setGearFocus({ deviceId, nonce: ++gearFocusNonceRef.current });
-    const panelElement = document.getElementById('gear-panel');
-    if (panelElement) panelElement.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    window.setTimeout(() => {
+      document.getElementById('gear-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
     const summary = gearRuns.find((run) => run.device_id === deviceId) ?? gearRuns[0];
     if (summary && activeGearRun?.device_id !== deviceId) {
       const run = await openGearRun(summary.id);
@@ -2196,7 +2392,7 @@ function App() {
         ? details.change.run_id
         : null;
     if (!runId) return;
-    setAppMode('change');
+    navigate('anomaly', { tab: 'occupancy' });
     const run = await openChangeRun(runId);
     if (!run) return;
     const regionId = typeof details.region_id === 'string'
@@ -2223,7 +2419,7 @@ function App() {
       void handleChangeRecordSelect(record);
       return;
     }
-    setAppMode('inspect');
+    navigate('reconstruct', { tab: 'vggt' });
     const dual = record.details?.two_view as Record<string, any> | undefined;
     if (dual) {
       const frames = Array.isArray(record.details?.frames) ? (record.details.frames as Record<string, any>[]) : [];
@@ -2570,21 +2766,60 @@ function App() {
           : String(selected.details?.reason ?? selected.details?.localization ?? '待定位')
     : '等待选择记录';
   const layerTitle = layer === 'lidar' && reference ? 'LiDAR 实扫 · 巡检底图' : 'VGGT 重建';
-  const displayPointCount = layer === 'lidar' && reference
-    ? reference.point_count
-    : layer === 'vggt' && vggtStats
-      ? vggtStats.visible
-      : scene?.point_count;
+  const activeClean = cloudStatus?.status === 'ready' && cloudStatus.layer === layer ? cloudStatus.clean : undefined;
+  const cleanNote = activeClean && activeClean.dropped > 0 ? `（已去除 ${activeClean.dropped.toLocaleString()} 孤立杂点）` : '';
+  const displayPointCount = activeClean
+    ? activeClean.kept
+    : layer === 'lidar' && reference
+      ? reference.point_count
+      : layer === 'vggt' && vggtStats
+        ? vggtStats.visible
+        : scene?.point_count;
   const provenance = scene?.point_cloud_provenance;
   const layerSub = layer === 'lidar' && reference
-    ? `${reference.source ?? 'IRIS-v1 Zone A'} · ${reference.coordinate_system ?? 'IRIS 场景坐标'}`
+    ? `${(activeClean?.kept ?? reference.point_count ?? 0).toLocaleString()} 点${cleanNote} · 米制 LiDAR 实扫${reference.source?.includes('10pct') ? '（10% 抽样）' : ''}`
     : scene?.demo
       ? '模拟点云代理'
-      : provenance?.label
-        ? `${provenance.label} · ${provenance.filter_method ?? '去补边 · 跨视角深度筛选'} · ${provenance.scale_status ?? scene?.scale_status ?? '未校准'}`
-        : `${scene?.model ?? 'VGGT-1B'} · ${scene?.point_cloud_filter ? '去补边 · 跨视角深度筛选' : '深度反投影 PLY'}`;
+      : reference?.aligned
+        ? `${scene?.model ?? 'VGGT-1B'} 深度融合 · LiDAR 尺度 / 视角标定${cleanNote}`
+        : provenance?.label
+          ? `${provenance.label} · ${provenance.scale_status ?? scene?.scale_status ?? '未校准'}`
+          : `${scene?.model ?? 'VGGT-1B'} · ${scene?.point_cloud_filter ? '去补边 · 跨视角深度筛选' : '深度反投影 PLY'}`;
   const cloudFailed = cloudStatus?.status === 'error';
   const cloudLayerName = cloudStatus?.layer === 'lidar' ? 'LiDAR 实扫巡检底图' : cloudStatus?.layer === 'vggt' ? 'VGGT 重建点云' : '场景点云';
+  const isIrStage = appMode === 'anomaly' && anomalyTab === 'ir';
+  const isVisStage = appMode === 'anomaly' && anomalyTab === 'vis';
+  const isThermalStage = appMode === 'anomaly' && anomalyTab === 'thermal3d';
+  const isMotionVideoStage = appMode === 'motion' && motionTab === 'video';
+  const workspaceVariant: 'inspect' | 'gear' | 'change' | null =
+    appMode === 'anomaly' && anomalyTab === 'occupancy'
+      ? 'change'
+      : appMode === 'motion' && motionTab === 'gear'
+        ? 'gear'
+        : appMode === 'reconstruct' && reconstructTab === 'vggt'
+          ? 'inspect'
+          : null;
+  const embeddedStage: { name: EmbeddedDemoName; title: string; mode: AppMode; tab: string; tabs: PillarTab[]; note: string } | null =
+    appMode === 'reconstruct' && reconstructTab === 'factory'
+      ? { name: 'factory', title: 'A01 多视角点云巡检（仿真基准）', mode: 'reconstruct', tab: reconstructTab, tabs: RECONSTRUCT_TABS, note: '01 多视角重建 · 仿真多视角点云巡检基准' }
+      : appMode === 'reconstruct' && reconstructTab === 'industrial'
+        ? { name: 'industrial', title: '真实多视角 · 工位物体标注', mode: 'reconstruct', tab: reconstructTab, tabs: RECONSTRUCT_TABS, note: '01 多视角重建 · 真实多视角实拍样本（工位物体）' }
+        : appMode === 'reconstruct' && reconstructTab === 'rgbd'
+          ? { name: 'rgbd', title: '办公工位 · 书本多视角', mode: 'reconstruct', tab: reconstructTab, tabs: RECONSTRUCT_TABS, note: '01 多视角重建 · 真实多视角实拍样本（办公工位 / 书本）' }
+          : appMode === 'motion' && motionTab === 'iris'
+            ? { name: 'iris', title: 'IRIS-v2 · 运输车运动标注', mode: 'motion', tab: motionTab, tabs: MOTION_TABS, note: '02 运动检测 · IRIS-v2 实扫 + 运输车模拟运动标注' }
+            : appMode === 'motion' && motionTab === 'rh20t'
+              ? { name: 'rh20t', title: 'RH20T · 机械臂运动标注', mode: 'motion', tab: motionTab, tabs: MOTION_TABS, note: '02 运动检测 · RH20T 实拍机械臂运动标注' }
+              : appMode === 'motion' && motionTab === 'arm'
+                ? { name: 'arm', title: 'IRIS-v2 · 机械臂运动标注', mode: 'motion', tab: motionTab, tabs: MOTION_TABS, note: '02 运动检测 · IRIS-v2 实拍机械臂运动标注' }
+                : null;
+  const workspaceTabs = workspaceVariant === 'change' ? ANOMALY_TABS : workspaceVariant === 'gear' ? MOTION_TABS : RECONSTRUCT_TABS;
+  const workspaceActiveTab = workspaceVariant === 'change' ? anomalyTab : workspaceVariant === 'gear' ? motionTab : reconstructTab;
+  const workspaceNote =
+    workspaceVariant === 'inspect' ? '01 多视角重建 · 官方 VGGT-1B：多视角关键帧 → 三维点云（含关键帧 / 双视角标注面板）'
+      : workspaceVariant === 'gear' ? '02 运动检测 · 台架单齿轮视频测速、告警与 3D 姿态同步'
+        : workspaceVariant === 'change' ? '03 静态异常标注 · 固定工位检修区占用：空置基准 vs 本次复扫'
+          : '';
 
   return (
     <div className="app-shell">
@@ -2592,27 +2827,24 @@ function App() {
         <div className="brand">
           <div className="brand-mark"><Layers3 size={19} /></div>
           <div>
-            <div className="brand-title">FIELD<span> / </span>VISION</div>
-            <div className="brand-subtitle">真实工业场景三维巡检平台</div>
+            <div className="brand-title">FIELD<span> / </span>DELTA</div>
+            <div className="brand-subtitle">多视角重建 · 运动检测 · 静态异常</div>
           </div>
         </div>
         <nav className="top-nav">
-          <button className={`nav-item ${appMode === 'change' ? 'active' : ''}`} onClick={() => setAppMode('change')}><Layers3 size={15} />检修区巡检</button>
-          <button className={`nav-item ${appMode === 'motion' ? 'active' : ''}`} onClick={() => setAppMode('motion')}><Activity size={15} />真实运动 3D 标注</button>
-          <button className={`nav-item ${appMode === 'rgbd' ? 'active' : ''}`} onClick={() => setAppMode('rgbd')}><Layers3 size={15} />跨视角实拍</button>
-          <button className={`nav-item ${appMode === 'arm' ? 'active' : ''}`} onClick={() => setAppMode('arm')}><Layers3 size={15} />机械臂实拍</button>
-          <button className={`nav-item ${appMode === 'iris' ? 'active' : ''}`} onClick={() => setAppMode('iris')}><Layers3 size={15} />IRIS 三机位</button>
-          <button className="nav-item" onClick={() => window.open('/thermal.html', '_blank', 'noopener,noreferrer')}><Layers3 size={15} />泵房热巡检（RGB + 红外）</button>
-          <button className={`nav-item ${appMode === 'inspect' ? 'active' : ''}`} title="IRIS / VGGT / 双视角 / 齿轮" onClick={() => setAppMode('inspect')}><Activity size={15} />独立演示</button>
-          <button className="nav-item" onClick={() => setToast(scene?.demo ? '当前为程序化模拟场景（联调用）。' : `当前场景：${scene?.title}；来源：${scene?.source}；模型：${scene?.model ?? '—'}`)}><Layers3 size={15} />场景资产</button>
-          <button className="nav-item" onClick={() => window.open(`${API}/api/inspections/export`, '_blank')}><Download size={15} />导出记录</button>
+          <button className={`nav-item ${appMode === 'overview' ? 'active' : ''}`} onClick={() => navigate('overview')}><LayoutDashboard size={15} />总览</button>
+          <span className="nav-flow" aria-hidden="true" />
+          <button className={`nav-item pillar ${appMode === 'reconstruct' ? 'active' : ''}`} title="多视角图片 → 三维重建" onClick={() => navigate('reconstruct', { tab: reconstructTab === 'vggt' ? 'vggt' : reconstructTab })}><span className="nav-step">01</span><Cuboid size={15} />多视角重建 3D</button>
+          <button className={`nav-item pillar ${appMode === 'motion' ? 'active' : ''}`} title="空间区域视频 → 运动检测" onClick={() => navigate('motion', { tab: motionTab })}><span className="nav-step">02</span><Video size={15} />运动检测</button>
+          <button className={`nav-item pillar ${appMode === 'anomaly' ? 'active' : ''}`} title="跨模态 IR / VIS 图像 → 静态异常标注" onClick={() => navigate('anomaly', { tab: anomalyTab })}><span className="nav-step">03</span><ScanLine size={15} />静态异常标注</button>
         </nav>
         <div className="top-actions">
           <span className={`live-dot ${connectionError || apiError ? 'offline' : ''}`} />
           <span className={`live-text ${connectionError || apiError ? 'offline' : ''}`}>{connectionError ? '后端连接失败' : apiError ? '接口错误' : '系统在线'}</span>
           <span className="top-divider" />
           <span className="clock">{new Date().toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })}</span>
-          <button className="icon-button" title="刷新" onClick={() => void refresh()}><RefreshCw size={16} /></button>
+          <button className="icon-button" title="导出巡检记录（JSON）" onClick={() => window.open(`${API}/api/inspections/export`, '_blank')}><Download size={16} /></button>
+          <button className="icon-button" title="刷新场景与记录" onClick={() => void refresh()}><RefreshCw size={16} /></button>
           <button className="avatar">巡</button>
         </div>
       </header>
@@ -2631,21 +2863,36 @@ function App() {
         </div>
       )}
 
-      {appMode === 'arm' ? (
-        <EmbeddedDemo name="rh20t" title="RH20T 机械臂实拍运动标注" />
-      ) : appMode === 'rgbd' ? (
-        <div style={{height:'calc(100vh - 66px)',display:'flex',flexDirection:'column'}}>
-          <div style={{display:'flex',gap:8,padding:'6px 12px',alignItems:'center'}}>
-            <button className={`nav-item ${officeSample ? '' : 'active'}`} onClick={()=>setOfficeSample(false)}>工业拆装 · 四机位</button>
-            <button className={`nav-item ${officeSample ? 'active' : ''}`} onClick={()=>setOfficeSample(true)}>办公工位 · 书本</button>
-          </div>
-          <EmbeddedDemo name={officeSample ? 'rgbd' : 'industrial'} title={officeSample ? '办公工位实拍' : '工业拆装多视角实拍'} frameStyle={{flex:1,height:'auto',minHeight:0}} />
+      {appMode === 'overview' ? (
+        <OverviewPage onOpen={(mode, tab) => navigate(mode, { tab })} onToast={setToast} />
+      ) : isIrStage ? (
+        <div className="pillar-stage">
+          <PillarTabs tabs={ANOMALY_TABS} active={anomalyTab} note="03 静态异常标注 · 热像异常（IR）：红外温度矩阵热区标注、温度阈值筛选与 RGB 融合叠加" onChange={(id) => navigate('anomaly', { tab: id })} />
+          <AnomalyIrWorkspace onNavigate={navigate} />
         </div>
-      ) : appMode === 'iris' ? (
-        <EmbeddedDemo name="iris" title="IRIS 厂房三机位运动标注" />
-      ) : appMode === 'motion' ? (
-        <MotionWorkspace onToast={setToast} />
+      ) : isVisStage ? (
+        <div className="pillar-stage">
+          <PillarTabs tabs={ANOMALY_TABS} active={anomalyTab} note="03 静态异常标注 · 外观异常（VIS）：可见光图像上的读数越界、同部位双视角、关键帧定位与占用 / 移位标注" onChange={(id) => navigate('anomaly', { tab: id })} />
+          <AnomalyVisWorkspace onNavigate={navigate} />
+        </div>
+      ) : isThermalStage ? (
+        <div className="pillar-stage">
+          <PillarTabs tabs={ANOMALY_TABS} active={anomalyTab} note="03 静态异常标注 · 循环水泵房三维热场景（517,846 点 · RGB × 红外融合 · thermal.html）" onChange={(id) => navigate('anomaly', { tab: id })} />
+          <iframe className="pillar-frame" src="/thermal.html" title="循环水泵房 RGB × 红外三维热巡检" />
+        </div>
+      ) : isMotionVideoStage ? (
+        <div className="pillar-stage">
+          <PillarTabs tabs={MOTION_TABS} active={motionTab} note="02 运动检测 · 真实拍摄视频 → VGGT-1B 三维重建 → 运动目标 3D 标注与规则判定" onChange={(id) => navigate('motion', { tab: id })} />
+          <MotionWorkspace onToast={setToast} />
+        </div>
+      ) : embeddedStage ? (
+        <div className="pillar-stage">
+          <PillarTabs tabs={embeddedStage.tabs} active={embeddedStage.tab} note={embeddedStage.note} onChange={(id) => navigate(embeddedStage.mode, { tab: id })} />
+          <EmbeddedDemo name={embeddedStage.name} title={embeddedStage.title} frameStyle={{ flex: 1, minHeight: 0, height: 'auto' }} />
+        </div>
       ) : (
+      <div className="pillar-stage">
+        <PillarTabs tabs={workspaceTabs} active={workspaceActiveTab} note={workspaceNote} onChange={(id) => navigate(appMode, { tab: id })} />
       <main className="workspace">
         <aside className="left-rail">
           <section className="panel asset-panel">
@@ -2714,9 +2961,9 @@ function App() {
                 <div className="empty-alert"><ShieldCheck size={20} /><span>暂无巡检记录</span><small>在右侧关键帧照片中点击设备创建巡检点</small></div>
               )}
             </div>
-            <div className="asset-foot"><span className="foot-pip" />{appMode === 'change' ? '检修区巡检坐标系' : '场景坐标系'} <span className="foot-dim">{appMode === 'change' ? '工位坐标 · 空置基准 vs 本次复扫' : scene?.demo ? '模拟坐标' : layer === 'lidar' ? 'IRIS 米制（双视角）' : provenance?.scale_status ? 'VGGT 按站点位置相似校准' : '未做尺度校准'}</span></div>
+            <div className="asset-foot"><span className="foot-pip" />{workspaceVariant === 'change' ? '检修区巡检坐标系' : '场景坐标系'} <span className="foot-dim">{workspaceVariant === 'change' ? '工位坐标 · 空置基准 vs 本次复扫' : scene?.demo ? '模拟坐标' : layer === 'lidar' ? 'IRIS 米制（双视角）' : provenance?.scale_status ? 'VGGT 按站点位置相似校准' : '未做尺度校准'}</span></div>
           </section>
-          {appMode === 'inspect' ? (
+          {workspaceVariant !== 'change' ? (
             <>
           <section className="panel scene-meta">
             <div className="section-label"><span>场景状态</span><span className="meta-status"><span className="live-dot" />已加载</span></div>
@@ -2732,6 +2979,7 @@ function App() {
               <div><small>LiDAR 参考</small><b>{reference ? (reference.aligned ? '已配置（米制对齐）' : '已配置（未对齐）') : '未配置'}</b></div>
             </div>
           </section>
+          {workspaceVariant === 'inspect' && (
           <VggtFilterPanel
             info={scene?.vggt_candidates ?? null}
             layer={layer}
@@ -2739,6 +2987,7 @@ function App() {
             stats={vggtStats}
             onChange={setVggtFilter}
           />
+          )}
             </>
           ) : (
             <section className="panel scene-meta change-side-meta">
@@ -2769,7 +3018,7 @@ function App() {
           )}
         </aside>
 
-        {appMode === 'change' ? (
+        {workspaceVariant === 'change' ? (
           <section className="center-stage change-stage">
             <div className="scene-toolbar">
               <div className="scene-heading">
@@ -2861,11 +3110,20 @@ function App() {
         <section className="center-stage">
           <div className="scene-toolbar">
             <div className="scene-heading">
-              <span className="scene-breadcrumb">场景资产 <ChevronRight size={13} /> {scene?.demo ? '模拟工位' : '真实 Zone A'} {currentSceneId && <span className="scene-id-chip">{currentSceneId}</span>}</span>
-              <h1>{scene?.title ?? '真实工业场景三维巡检'} <span className="scene-tag">{scene?.demo ? 'SIMULATED' : 'REAL VGGT'}</span></h1>
+              <span className="scene-breadcrumb">
+                {workspaceVariant === 'gear' ? '02 运动检测' : '01 多视角重建'}
+                <ChevronRight size={13} />{workspaceVariant === 'gear' ? '台架单齿轮 · 视频测速' : '多视角图片 → 3D'}
+                <ChevronRight size={13} />{scene?.title ?? (scene?.demo ? '模拟工位' : '真实 Zone A')} {currentSceneId && <span className="scene-id-chip">{currentSceneId}</span>}
+              </span>
+              <h1>
+                {workspaceVariant === 'gear' ? '台架单齿轮 · 视频运动检测' : '多视角图片 → 三维重建'}
+                <span className="scene-tag">{workspaceVariant === 'gear' ? 'GEAR BENCH' : scene?.demo ? 'SIMULATED' : 'VGGT-1B'}</span>
+              </h1>
             </div>
             <div className="scene-controls">
-              <button className="tool-button" style={{color:'#65f4c5',whiteSpace:'nowrap'}} onClick={() => setAppMode('arm')} title="切换到 RH20T 实拍工位">机械臂回放</button>
+              {workspaceVariant === 'inspect' && (
+                <button className="tool-button" style={{color:'#65f4c5',whiteSpace:'nowrap'}} onClick={() => navigate('motion', { tab: 'rh20t' })} title="切换到 RH20T 机械臂实拍运动标注">机械臂回放</button>
+              )}
               <button className={`tool-button ${autoRotate ? 'on' : ''}`} title="切换相机自动环绕" onClick={() => setAutoRotate((value) => !value)}><Orbit size={14} />自动环绕</button>
               <button className="tool-button" onClick={() => setResetKey((value) => value + 1)}><Maximize2 size={14} />重置视角</button>
               <button className="tool-button" onClick={() => setToast(scene?.demo ? '当前显示的是程序化构建的模拟场景，用于联调，不是真实重建结果。' : (provenance?.scale_status ?? 'VGGT 点云尺度未校准，仅作对照。'))}><CircleHelp size={15} /></button>
@@ -2888,6 +3146,7 @@ function App() {
               gearFocus={gearFocus}
               onGearClick={(deviceId) => { void handleGearClick(deviceId); }}
               autoRotate={autoRotate}
+              viewMode={sceneViewMode}
             />
             {cloudFailed && cloudStatus && (
               <div className="scene-overlay cloud-error" role="alert">
@@ -2937,6 +3196,16 @@ function App() {
             <div className="scene-overlay scene-top-left">
               <span className="view-pill"><Eye size={13} /> 3D 场景视图</span>
               <span className="coord-pill">{layer === 'lidar' && reference ? reference.coordinate_system : scene?.demo ? '场景坐标' : provenance ? 'VGGT 显示坐标（按站点位置校准）' : 'VGGT 场景坐标（未校准）'}</span>
+              {scene && !scene.demo && Array.isArray(scene.camera_preset?.position) && scene.camera_preset.position.length === 3 && (
+                <button
+                  type="button"
+                  className={`view-switch ${sceneViewMode === 'interior' ? 'on' : ''}`}
+                  onClick={() => setSceneViewMode((value) => (value === 'fit' ? 'interior' : 'fit'))}
+                  title={sceneViewMode === 'interior' ? '切回全景俯视视角' : (scene.camera_preset?.note ?? '进入室内巡检视角（模拟巡检员站位）')}
+                >
+                  <Camera size={12} />{sceneViewMode === 'interior' ? '切回全景视角' : '室内巡检视角'}
+                </button>
+              )}
             </div>
             <div className="scene-overlay scene-top-right">
               <div className="layer-switch">
@@ -2966,8 +3235,8 @@ function App() {
               <span>{scene?.demo ? '非真实重建' : layer === 'lidar' && reference?.aligned ? '米制巡检坐标' : provenance ? 'VGGT 按站点位置相似校准' : 'VGGT 场景尺度未校准'}</span>
             </div>
             {layer === 'lidar' && reference && (
-              <div className="scene-overlay lidar-warning">
-                <b>LiDAR 米制参考</b> · {reference.coordinate_system ?? 'IRIS 场景坐标'} · {reference.aligned ? '双视角相机与 LiDAR 已在 IRIS 米制世界坐标下对齐；VGGT 点云按 IRIS 站点位置相似校准，仅作几何对照，默认巡检仍使用 LiDAR 实扫。' : '与 VGGT 重建尚未做尺度校准/坐标对齐，仅作几何对照，不报告厘米误差。'}
+              <div className="scene-overlay lidar-warning" title={reference.coordinate_system ?? 'IRIS 场景坐标'}>
+                <b>LiDAR 米制底图</b> · {reference.aligned ? '双视角相机已与 LiDAR 对齐；VGGT 按站点位置相似校准，仅作几何对照，默认巡检使用 LiDAR 实扫。' : '与 VGGT 尚未做尺度校准 / 坐标对齐，仅作几何对照，不报告厘米误差。'}
               </div>
             )}
             {selectedDual && layer === 'lidar' && (
@@ -3018,7 +3287,7 @@ function App() {
         )}
 
         <aside className="right-rail">
-          {appMode === 'change' ? (
+          {workspaceVariant === 'change' ? (
             <ChangeInspectionPanel
               catalog={changeCatalog}
               runs={changeRuns}
@@ -3038,7 +3307,7 @@ function App() {
             />
           ) : (
             <>
-          {scene && !scene.demo && (
+          {scene && !scene.demo && workspaceVariant === 'gear' && (
             <GearMonitorPanel
               devices={gearDevices}
               videos={gearVideos}
@@ -3070,7 +3339,7 @@ function App() {
               }}
             />
           )}
-          {scene && !scene.demo && (
+          {scene && !scene.demo && workspaceVariant === 'inspect' && (
             <TwoViewInspection
               cameras={cameras}
               frameA={twoFrameA}
@@ -3087,7 +3356,7 @@ function App() {
               onSubmit={() => { void submitTwoView(); }}
             />
           )}
-          {scene && !scene.demo && (
+          {scene && !scene.demo && workspaceVariant === 'inspect' && (
             <KeyframeInspection
               scene={scene}
               cameras={cameras}
@@ -3144,6 +3413,7 @@ function App() {
           )}
         </aside>
       </main>
+      </div>
       )}
       {toast && <div className="toast"><span className="toast-dot" />{toast}<button onClick={() => setToast('')}>×</button></div>}
     </div>

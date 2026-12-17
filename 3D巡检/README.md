@@ -1,5 +1,11 @@
 # 基于 VGGT 的工业设备间三维巡检系统（FieldDelta · 固定工位检修区占用巡检）
 
+> **界面结构（预赛提交版）**：单页应用以「总览」为默认首页，按三大能力组织全部样例，顶部导航为 `总览 / 01 多视角重建 3D / 02 运动检测 / 03 静态异常标注`，每个入口顶部有子标签切换样例（实现见 `frontend/src/overview.tsx`、`frontend/src/App.tsx`）：
+> - **01 多视角重建 3D**（`?mode=reconstruct`）：`VGGT 重建工作台`（IRIS-v2 Zone A，VGGT/LiDAR 图层、VGGT 点云调节、双视角/关键帧标注；场景点云加载时自动净化：去除远距飞点、孤立杂点与微小紧凑碎片，保留细长管线等结构，实现见 `frontend/src/cloudClean.ts`；点绘制尺寸放大以便总览视角下看清结构，图层标题显示实际显示点数与滤除杂点数）、`A01 多视角点云巡检`、`工位物体·四机位`、`办公工位·书本`；
+> - **02 运动检测**（`?mode=motion`）：`真实视频 3D 运动标注`（5 例 Mixkit 实拍）、`台架单齿轮·视频测速`、`IRIS 三机位·运输车`、`机械臂·RH20T`、`机械臂·IRIS`；
+> - **03 静态异常标注**（`?mode=anomaly`，实现见 `frontend/src/anomaly.tsx`）：`热像异常·IR 温度`（默认；首项为**泵房 120 帧同步双路视频序列**（`IR 红外参考视频 + RGB 可见光视频`，15 fps · 8.0 s · 1036×588，可双路并排 / 单独红外 / 单独可见光 / 按透明度融合，时间轴与 7 个关键帧刻度联动并同步该关键帧热区读数；实现见 `frontend/src/anomalyVideo.tsx`，视频位于 `frontend/public/anomaly/video/`），另有 8 例 IR 样例：泵房 7 关键帧 + 模拟热像热点，支持红外 / 可见光 / 融合切换、温度阈值滑块筛选热区、色标与均值/温升/面积读数）、`外观异常·VIS 可见光`（4 例：仪表读数越界、双视角同部位、关键帧定位、检修区工位移位，图像坐标叠加标注）、`检修区占用·基线对比`（原首屏检修区巡检）、`泵房三维热场景`（`thermal.html`：517,846 点可见光 RGB 三维点云 + 7 张同机位红外参考图；右侧同时显示 IR 红外参考图（温度来源）与 RGB 可见光图（建模来源），三维视图可切 RGB 原色 / 红外 / 融合 / 热区检测，点击三维点读出温度并定位到对应红外参考帧，关键帧缩略图为红外参考图 + RGB 小图；关键帧条右侧「同步双路视频序列（120 帧）」弹窗可播放同机位 IR 与 RGB 视频，播放 / 拖动到关键帧时右侧 IR / RGB 参考图与三维视角自动同步，弹窗内也可由左侧样例区「泵房同步双路视频序列」进入）。样例索引、图片与视频位于 `frontend/public/anomaly/`（`samples.json` + `ir/`、`vis/` + `video/pump_ir.mp4`、`video/pump_rgb.mp4`，索引与图片由 `scripts/build_anomaly_samples.py` 从现有离线数据生成）；`thermal.html` 由 `scripts/thermal_rgb/template.htm` 生成。
+> 兼容旧直达参数：`?mode=change`（→检修区占用）、`?mode=inspect`（→VGGT 工作台）、`?mode=thermal`（→泵房三维热场景）、`?mode=motion`、`?mode=rgbd`、`?mode=arm`、`?mode=iris`。
+
 **[循环水泵房热巡检](scripts/thermal_rgb/README.md)**　VGGT 从 RGB 恢复几何，配对模拟温度矩阵提供热区和温升。可在控制台打开「泵房热巡检」，或下载后直接打开 `frontend/public/thermal.html`。
 
 > **顶部新增演示入口**（页面位于 `data/motion/<name>/index.html`，`data/` 不随仓库提交，未生成时控制台会显示生成命令）：

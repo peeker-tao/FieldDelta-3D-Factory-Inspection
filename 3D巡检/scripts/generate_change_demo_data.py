@@ -26,6 +26,14 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+try:  # Optional CJK font support so photo titles stay readable (cv2 fonts are ASCII-only).
+    from PIL import Image as PILImage
+    from PIL import ImageDraw, ImageFont
+except Exception:  # pragma: no cover - Pillow is optional for this generator
+    PILImage = None
+    ImageDraw = None
+    ImageFont = None
+
 ROOT = Path(__file__).resolve().parents[1]
 CHANGES_DIR = ROOT / "data" / "changes"
 STATION_DIR = CHANGES_DIR / "stations" / "toolbox-station-01"
@@ -292,6 +300,23 @@ def camera_basis(position: list[float], look_at: list[float]):
     return eye, forward, right, up
 
 
+def _cjk_font(size: int, bold: bool = False):
+    if ImageFont is None:
+        return None
+    candidates = (
+        [r"C:\Windows\Fonts\msyhbd.ttc", r"C:\Windows\Fonts\msyh.ttc"]
+        if bold
+        else [r"C:\Windows\Fonts\msyh.ttc", r"C:\Windows\Fonts\msyhbd.ttc"]
+    )
+    for candidate in candidates:
+        if Path(candidate).is_file():
+            try:
+                return ImageFont.truetype(candidate, size)
+            except OSError:
+                continue
+    return None
+
+
 def render_photo(
     path: Path,
     points: np.ndarray,
@@ -351,36 +376,52 @@ def render_photo(
                 hull = cv2.convexHull(pts2d)
                 cv2.polylines(image, [hull], True, (64, 190, 255), 2, cv2.LINE_AA)
     cv2.rectangle(image, (0, 0), (width, 74), (8, 18, 26), -1)
-    cv2.putText(
-        image,
-        title,
-        (18, 30),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.72,
-        (236, 244, 245),
-        2,
-        cv2.LINE_AA,
-    )
-    cv2.putText(
-        image,
-        subtitle,
-        (18, 58),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.5,
-        (126, 206, 190),
-        1,
-        cv2.LINE_AA,
-    )
-    cv2.putText(
-        image,
-        WATERMARK,
-        (width - 560, height - 22),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.62,
-        (88, 200, 255),
-        2,
-        cv2.LINE_AA,
-    )
+    title_font = _cjk_font(26, bold=True)
+    subtitle_font = _cjk_font(16)
+    watermark_font = _cjk_font(20, bold=True)
+    if PILImage is not None and title_font is not None:
+        pil = PILImage.fromarray(image[:, :, ::-1].copy())
+        draw = ImageDraw.Draw(pil)
+        draw.text((18, 9), title, font=title_font, fill=(236, 244, 245))
+        draw.text((18, 45), subtitle, font=subtitle_font, fill=(190, 206, 126))
+        draw.text(
+            (width - 560, height - 44),
+            WATERMARK,
+            font=watermark_font,
+            fill=(255, 200, 88),
+        )
+        image = np.asarray(pil)[:, :, ::-1].copy()
+    else:
+        cv2.putText(
+            image,
+            title,
+            (18, 30),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.72,
+            (236, 244, 245),
+            2,
+            cv2.LINE_AA,
+        )
+        cv2.putText(
+            image,
+            subtitle,
+            (18, 58),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.5,
+            (126, 206, 190),
+            1,
+            cv2.LINE_AA,
+        )
+        cv2.putText(
+            image,
+            WATERMARK,
+            (width - 560, height - 22),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.62,
+            (88, 200, 255),
+            2,
+            cv2.LINE_AA,
+        )
     cv2.imwrite(str(path), image, [cv2.IMWRITE_PNG_COMPRESSION, 5])
 
 

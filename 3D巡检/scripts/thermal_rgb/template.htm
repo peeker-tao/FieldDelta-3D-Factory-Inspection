@@ -5,23 +5,53 @@
 <style>
 main{grid-template-columns:minmax(0,1fr) 332px}.scene{height:clamp(440px,60vh,850px)}#src{height:auto;width:100%;margin:14px 0}#film img{height:auto;object-fit:contain}#film button{padding-bottom:22px}#film span{width:90%;text-align:left;background:transparent}aside{padding:16px}.item{display:block;text-align:left;width:100%;margin-top:9px;padding:11px;line-height:1.7}.item strong{float:right;color:#ffb568;letter-spacing:0;font-size:17px}.item small{display:block}.buttons button{font-size:13px}#legend{width:148px}#track{height:4px;background:#354856;margin:15px 0 5px}#progress{background:#61eace;height:4px}#mini{position:absolute;bottom:58px;right:18px;border:1px solid #395262;border-radius:6px;background:#0b1722d9;width:17%;pointer-events:none}#play{color:#64ead1}#notice{color:#ffc37f;font-size:12px}#film button.on{background:#123433} @media(max-width:940px){main{display:flex}.scene{height:440px}}
 #pair{position:relative}#swap{position:absolute;bottom:9px;right:8px;background:#07121de0;padding:5px 9px;font-size:12px}#mixbox{position:absolute;left:20px;bottom:68px;width:175px;background:#0b1926df;padding:10px;border-radius:7px}#mixbox input{margin:4px 0}#metrics{min-height:158px}#mini{width:15%}#notice{font-size:12px}#film img{height:auto}#film button.on{border:2px solid #61eace}#film button{padding-bottom:19px}.item{padding:9px}hr{margin:12px 0}#desc{font-size:12px}.top{align-items:start}
+#explain{font-size:12px;line-height:1.75;color:#b9cbd6;margin:10px 0 2px}#explain b{color:#ffb568}.ref-head{display:flex;align-items:center;gap:8px;margin:10px 0 0;font-size:12px;color:#9fb6c6}.ref-tag{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid}.ref-tag.ir{color:#ffb568;border-color:#7a4f27;background:#3a2412}.ref-tag.rgb{color:#7fd9ff;border-color:#2f5a72;background:#0f2734}#src,#srcrgb{display:block;width:100%;height:auto;background:#060517;border-radius:6px;margin:7px 0 2px}.probe{margin-top:6px;font-size:12px;color:#ffcf8d;min-height:18px}.probe b{color:#ffe08a}#status{white-space:nowrap}#film button{position:relative;overflow:hidden}#film .film-rgb{position:absolute;left:6px;bottom:24px;width:31%;height:auto;border:1px solid #4b7a92;border-radius:4px;box-shadow:0 4px 12px #000b;background:#08131c}#film .irflag,#film .rgbflag{position:absolute;top:6px;padding:1px 5px;border-radius:4px;font-size:10px;font-style:normal;font-weight:700;line-height:1.5}#film .irflag{left:6px;color:#ffcd8a;background:#1c140bdd;border:1px solid #6f4a26}#film .rgbflag{right:6px;color:#9fe2ff;background:#0b1d29dd;border:1px solid #2f5870}
+#vidmodal{position:fixed;inset:0;z-index:50;background:rgba(4,10,16,.87);display:flex;align-items:center;justify-content:center;padding:2%}
+#vidmodal[hidden]{display:none}
+#vidmodal .vbox{width:min(1240px,96vw);max-height:94vh;overflow:auto;border:1px solid #2a4453;border-radius:12px;background:#0a1620;padding:12px 14px;box-sizing:border-box}
+#vidmodal .vbox h3{margin:0;font-size:16px}
+#vidmodal .vhead{display:flex;align-items:center;gap:10px;margin-bottom:8px;flex-wrap:wrap}
+#vidmodal .vpair{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+#vidmodal figure{margin:0;border:1px solid #1d3540;border-radius:9px;overflow:hidden;background:#07121a}
+#vidmodal figcaption{display:flex;align-items:center;gap:8px;padding:6px 9px;border-bottom:1px solid #152831;font-size:12px;color:#92aabc}
+#vidmodal .reftag{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid;white-space:nowrap}
+#vidmodal .reftag.ir{color:#ffb568;border-color:#7a4f27;background:#3a2412}
+#vidmodal .reftag.rgb{color:#7fd9ff;border-color:#2f5a72;background:#0f2734}
+#vidmodal video{display:block;width:100%;height:auto;background:#040b11}
+#vidmodal .vctl{display:flex;align-items:center;gap:9px;margin-top:9px;flex-wrap:wrap}
+#vidmodal #vidseek{flex:1;min-width:200px;margin:0;accent-color:#ff9d4d}
+#vidmodal #vidframe{font:700 13px Consolas;color:#ffcf8d;min-width:130px;text-align:right}
+#vidmodal .vtip{margin:7px 0 0;font-size:12px;color:#92aabc;line-height:1.7}
+#vidmodal .vkeys{display:flex;gap:6px;flex-wrap:wrap;margin-top:7px}
+#vidmodal .vkeys button{padding:4px 9px;font-size:12px}
+@media(max-width:820px){#vidmodal .vpair{grid-template-columns:1fr}}
 </style>
-<header><strong><b>◈</b> FIELDDELTA</strong><span class=dim> / </span>工业巡检　 <b>RGB 建模　×　红外映射</b><span style="flex:1"></span><span class=badge>合成场景</span><small class=hide>VGGT–1B　 /　 离线回放</small></header>
+<header><strong><b>◈</b> FIELDDELTA</strong><span class=dim> / </span>三维热巡检　 <b>可见光 RGB 三维建模　×　红外参考图测温</b><span style="flex:1"></span><span class=badge>合成场景</span><small class=hide>VGGT–1B　 /　 离线回放</small></header>
 <main><section class="panel scene"><canvas id=cloud></canvas><div id=mixbox hidden><div class=row>红外透明度<b id=percent>55%</b></div><input type=range min=0 max=100 value=55 id=mix></div><canvas id=mini width=240 height=120></canvas>
-<div class="top row"><div><h2>循环水泵房　<small>ZONE 01</small></h2><p id=stat></p></div><div class=buttons><button onclick="mode(0)">RGB 原色</button><button onclick="mode(1)">红外</button><button onclick="mode(3)">融合</button><button onclick="mode(2)">热区检测</button></div></div>
-<div class="bottom row"><div><div class=bar id=legend></div><div class=row><small>16</small><small id=keylabel></small><small>86</small></div></div><small class=hide>拖动旋转　·　滚轮缩放　·　点选来源帧</small><div class=buttons><button id=spin>自动旋转</button><button id=home>复位</button></div></div></section>
-<aside><div class=row><h3>双路复核　<b id=frame></b></h3><span class=badge id=status></span></div>
-<div id=pair><button id=swap>查看 RGB</button><canvas width=518 height=294 id=src></canvas></div>
+<div class="top row"><div><h2>循环水泵房　<small>ZONE 01</small></h2><p id=stat></p><p id=probe class=probe>点击三维点：读取该点红外温度并定位到对应红外参考图</p></div><div class=buttons><button onclick="mode(0)">RGB 原色</button><button onclick="mode(1)">红外</button><button onclick="mode(3)">融合</button><button onclick="mode(2)">热区检测</button></div></div>
+<div class="bottom row"><div><div class=bar id=legend></div><div class=row><small>16</small><small id=keylabel></small><small>86</small></div></div><small class=hide>拖动旋转　·　滚轮缩放　·　点击三维点读取温度并定位到对应红外参考图</small><div class=buttons><button id=spin>自动旋转</button><button id=home>复位</button></div></div></section>
+<aside><div class=row><h3>红外参考图 · 可见光图　<b id=frame></b></h3><span class=badge id=status></span></div>
+<p id=explain>可见光 RGB 三维点云（517,846 点）由 7 个视角的可见光图重建；每个视角配一张同机位<b>红外参考图</b>（模拟温度矩阵伪彩 16–86 °C），逐像素温度映射到三维点云，用于三维温度着色、RGB×红外融合与热区检测。</p>
+<div id=pair><div class=ref-head><span class="ref-tag ir">IR 红外参考图</span><span>温度来源 · 伪彩 16–86 °C</span></div><canvas width=518 height=294 id=src></canvas><div class=ref-head><span class="ref-tag rgb">RGB 可见光图</span><span>三维建模来源 · 同机位 RGB</span></div><canvas width=518 height=294 id=srcrgb></canvas></div>
 <div class=row><h3>模拟温度阈值</h3><b id=val></b></div><input id=threshold type=range min=54 max=86 step=1 value=58><div class=row><small>54 °C</small><small>最小面积 16 px</small><small>86 °C</small></div><hr>
-<div class=row><h3>当前帧候选</h3><small>工位预设 · 右侧为峰值</small></div><div id=metrics></div><hr><p id=desc></p><p id=notice>使用同机位模拟温度矩阵。温升相对于预设正常工况，仅供演示。</p></aside>
-<section class="panel strip"><div class=row><h3>巡检轨迹　<b id=count></b></h3><small class=hide>配电柜　 /　 三组电机泵　 /　 储罐</small><button id=play>▷　播放巡检</button></div><div id=track><div id=progress></div></div><div id=film></div></section></main>
-<footer><span>SIM–07　 /　 固定色标　16–86 °C　 ·　 120 帧同步双路视频 · 7 对关键帧</span><span id=time></span></footer>
+<div class=row><h3>当前帧候选</h3><small>工位预设 · 右侧为峰值</small></div><div id=metrics></div><hr><p id=desc></p><p id=notice>温度来自与可见光同机位的模拟红外参考图（温度矩阵伪彩）；温升相对于预设正常工况，仅供演示。</p></aside>
+<section class="panel strip"><div class=row><h3>巡检轨迹 · 红外参考图关键帧　<b id=count></b></h3><small class=hide>缩略图 = 红外参考图（左下角小图为同机位可见光图）　 /　 配电柜 · 三组电机泵 · 储罐</small><button id=play>▷　播放巡检</button><button id="vidbtn">▶　同步双路视频序列（120 帧）</button></div><div id=track><div id=progress></div></div><div id=film></div></section></main>
+<div id=vidmodal hidden><div class=vbox>
+<div class=vhead><h3>循环水泵房 · 同步双路视频序列（120 帧 · 15 fps · 8.0 s · 1036×588）</h3><span class=badge>合成场景 · 模拟温度矩阵</span><span style="flex:1"></span><button id=vidclose>关闭</button></div>
+<div class=vpair>
+<figure><figcaption><span class="reftag ir">IR 红外参考视频</span>温度来源 · 伪彩 16–86 °C（模拟温度矩阵）</figcaption><video id=vidIR src=anomaly/video/pump_ir.mp4 muted playsinline preload=auto></video></figure>
+<figure><figcaption><span class="reftag rgb">RGB 可见光视频</span>三维建模来源 · 同机位可见光</figcaption><video id=vidRGB src=anomaly/video/pump_rgb.mp4 muted playsinline preload=auto></video></figure>
+</div>
+<div class=vctl><button id=vidplay>▶ 播放</button><input id=vidseek type=range min=0 max=119 step=1 value=0><b id=vidframe>F000 · 0.00 s</b></div>
+<div class=vkeys><button data-kf=0>F000</button><button data-kf=20>F020</button><button data-kf=40>F040</button><button data-kf=60>F060</button><button data-kf=80>F080</button><button data-kf=100>F100</button><button data-kf=119>F119</button><span id=vidnote style="font-size:12px;color:#7fd9ff;align-self:center"></span></div>
+<p class=vtip>两路视频同内参、同视点、同时间轴逐帧配对：可见光 RGB 视频用于三维建模（7 个关键帧参与 VGGT 重建），红外参考视频提供同机位温度（模拟温度矩阵伪彩 16–86 °C）。当前帧为关键帧时，右侧「IR 红外参考图 / RGB 可见光图」自动同步；点击下方关键帧可让三维场景切到该视角。非实测红外视频，仅供演示。</p>
+</div></div>
+<footer><span>SIM–07　 /　 固定色标　16–86 °C　 ·　 120 帧同步双路视频 · 7 对关键帧（红外参考图 + 可见光图）· 517,846 点 RGB 三维点云</span><span id=time></span></footer>
 <script >PAYLOAD</script>
-<script>const $=id=>document.getElementById(id),F=data.frames,A=Int16Array.from([]),raw=atob(data.pts),P=new Int16Array(Uint8Array.from(raw,c=>c.charCodeAt(0)).buffer),can=$('cloud'),ctx=can.getContext('2d'),sc=$('src').getContext('2d')
+<script>const $=id=>document.getElementById(id),F=data.frames,A=Int16Array.from([]),raw=atob(data.pts),P=new Int16Array(Uint8Array.from(raw,c=>c.charCodeAt(0)).buffer),can=$('cloud'),ctx=can.getContext('2d'),sc=$('src').getContext('2d'),scR=$('srcrgb').getContext('2d')
 const RGB=Uint8Array.from(atob(data.rgb),a=>a.charCodeAt(0))
-let swing=1,alpha=.55,visible=false
+let swing=1,alpha=.55
 $('mix').oninput=e=>{alpha=e.target.value/100;$('percent').textContent=e.target.value+'%';draw()}
-$('swap').onclick=()=>{visible=!visible;show(idx,selected)}
 let selected=0,yaw=0,tilt=0,zoom=1,idx=0,t=58,m=2,rot=false,interval,hit,buf,zbuf,pix,W,H
 const cmap=data.colors.map(hex=>{let n=parseInt(hex.slice(1),16);return (255<<24)|((n&255)<<16)|(n&65280)|(n>>16)})
 function draw(){
@@ -55,13 +85,14 @@ function resize(){W=can.width=can.clientWidth;H=can.height=can.clientHeight;buf=
 function mode(n){m=n;keylabel.textContent=['RGB','模拟 °C','阈值 '+t+' °C','融合 °C'][m];$('mixbox').hidden=m!==3;$('legend').parentNode.style.visibility=m===0?'hidden':'visible';document.querySelectorAll('.top button').forEach((b,i)=>b.classList.toggle('on',[0,1,3,2][i]===m));$('legend').style.background=m===2?'linear-gradient(90deg,#426070,#91becf 49%,#ed6530 50%,#fff19d)':m===0?'#81aeba':'';draw()}
 const order=[5,3,1,0,2,4,6]
 function show(i,sel=0){
-idx=i;selected=sel;let f=F[i],rs=f.rows[t];$('swap').textContent=visible?'查看红外':'查看 RGB';sc.drawImage(visible?f.vis:f.img,0,0);$('metrics').innerHTML=''
-rs.forEach((r,j)=>{let [x,y,w,h]=r.box;sc.strokeStyle=j===sel?'#64ffe5':'#ffbe71';sc.lineWidth=2;sc.strokeRect(x-5,y-5,w+10,h+10);sc.fillStyle=sc.strokeStyle;sc.font='bold 17px Arial';sc.fillText('H0'+(r.box[0]<200?1:2),x-6,y-11)
+idx=i;selected=sel;let f=F[i],rs=f.rows[t];$('metrics').innerHTML='';
+[sc,scR].forEach((cx,k)=>{cx.clearRect(0,0,518,294);cx.drawImage(k?f.vis:f.img,0,0);rs.forEach((r,j)=>{let [x,y,w,h]=r.box;cx.strokeStyle=j===sel?'#64ffe5':'#ffbe71';cx.lineWidth=2;cx.strokeRect(x-5,y-5,w+10,h+10);cx.fillStyle=cx.strokeStyle;cx.font='bold 17px Arial';cx.fillText('H0'+(r.box[0]<200?1:2),x-6,y-11)})})
+rs.forEach((r,j)=>{let [x,y,w,h]=r.box
 let b=document.createElement('button');b.className='item '+(j===sel?'on':'');b.innerHTML='<strong>'+r.peak+' °C</strong>H0'+(r.box[0]<200?1:2)+'　'+(x<200?'配电端子':'电机外壳')+'<small>均值 '+r.avg+' °C　 /　 '+r.area+' px　 /　 温升 +'+r.rise+' °C</small>';b.onclick=()=>{mode(2);show(i,j)};$('metrics').append(b)})
 $('frame').textContent='F'+String(f.id).padStart(3,'0');$('status').textContent=rs.length+' 处热区';$('val').textContent=t+' °C';$('count').textContent=(f.id/15).toFixed(2)+' / 8.00 s';$('progress').style.width=100*f.id/119+'%'
-$('desc').textContent=F.filter(a=>a.rows[t].length).length+' / 7 帧检出热区。点击下方 RGB 帧核对同机位红外图。'
+$('desc').textContent='上方红外参考图提供温度（模拟温度矩阵伪彩），下方为同机位可见光图；'+F.filter(a=>a.rows[t].length).length+' / 7 帧检出热区。'
 Array.from($('film').children).forEach((b,j)=>b.classList.toggle('on',order[j]===i));draw()}
-$('stat').textContent=(P.length/5).toLocaleString()+' 个 RGB 三维点　 /　 7 个视角'
+$('stat').textContent=(P.length/5).toLocaleString()+' 个 RGB 三维点　/　7 个视角（每视角 1 张同机位红外参考图）'
 $('time').textContent='CPU 推理 '+data.sec+' 秒　·　未微调'
 $('threshold').oninput=e=>{t=+e.target.value;mode(2);show(idx)}
 $('home').onclick=()=>{yaw=tilt=0;zoom=1;rot=false;$('spin').classList.remove('on');draw()}
@@ -71,7 +102,30 @@ $('play').onclick=()=>{if(interval){clearInterval(interval);interval=null;$('pla
 let drag
 can.onpointerdown=e=>{drag=[e.clientX,e.clientY,yaw,tilt];can.setPointerCapture(e.pointerId)}
 can.onpointermove=e=>{if(drag){yaw=drag[2]+(e.clientX-drag[0])*.009;tilt=drag[3]-(e.clientY-drag[1])*.009;draw()}}
-can.onpointerup=e=>{if(drag&&Math.hypot(e.clientX-drag[0],e.clientY-drag[1])<4){let j=hit[e.offsetY*W+e.offsetX];if(j>=0)show(P[j+4])}drag=null}
+can.onpointerup=e=>{if(drag&&Math.hypot(e.clientX-drag[0],e.clientY-drag[1])<4){let j=hit[e.offsetY*W+e.offsetX];if(j>=0){let fi=P[j+4],tp=16+P[j+3]*70/255;show(fi);$('probe').innerHTML='点选温度 <b>'+tp.toFixed(1)+' °C</b>　·　来源：F'+String(F[fi].id).padStart(3,'0')+' 红外参考图（映射到可见光三维点）'}}drag=null}
 can.onwheel=e=>{e.preventDefault();zoom=Math.max(.45,Math.min(3,zoom*Math.exp(-e.deltaY*.001)));draw()}
-Promise.all(order.map(i=>{let f=F[i];let b=document.createElement('button');f.img=new Image();f.img.src=f.url;f.vis=new Image();f.vis.src=f.rgb;b.append(f.vis);b.insertAdjacentHTML('beforeend','<span>F'+String(f.id).padStart(3,'0')+'　'+(f.id/15).toFixed(1)+' s'+'</span>');b.onclick=()=>show(i);$('film').append(b);return Promise.all([f.img.decode(),f.vis.decode()])})).then(()=>{resize();mode(2);show(0);window.ready=true;window.onresize=resize})
+const imReady=im=>new Promise(res=>{if(im.complete&&im.naturalWidth)res();else{im.addEventListener('load',res,{once:true});im.addEventListener('error',res,{once:true})}})
+Promise.all(order.map(i=>{let f=F[i];let b=document.createElement('button');f.img=new Image();f.img.src=f.url;f.vis=new Image();f.vis.src=f.rgb;b.append(f.img);f.vis.className='film-rgb';b.append(f.vis);b.insertAdjacentHTML('beforeend','<i class=irflag>IR</i><i class=rgbflag>RGB</i><span>F'+String(f.id).padStart(3,'0')+'　'+(f.id/15).toFixed(1)+' s'+'</span>');b.onclick=()=>show(i);$('film').append(b);return Promise.all([imReady(f.img),imReady(f.vis)])})).then(()=>{resize();mode(2);show(0);window.ready=true;window.onresize=resize})
+
+;(function(){
+const vm=$('vidmodal'),vI=$('vidIR'),vR=$('vidRGB'),vs=$('vidseek'),vf=$('vidframe'),vp=$('vidplay'),vn=$('vidnote')
+let vActive=false,vSyncing=false
+function idxOfFrame(fid){for(let i=0;i<F.length;i++)if(F[i].id===fid)return i;return -1}
+function vlabel(t){let f=Math.min(119,Math.max(0,Math.round(t*15)));vf.textContent='F'+String(f).padStart(3,'0')+' · '+t.toFixed(2)+' s';vs.value=f;return f}
+function vStartBoth(){const t0=vI.currentTime;const go=()=>{vI.play().catch(()=>{});vR.play().catch(()=>{})};if(Math.abs(vR.currentTime-t0)>.05){vR.addEventListener('seeked',go,{once:true});try{vR.currentTime=t0}catch(e){go()}}else go()}
+function vSyncKey(f){if(!window.ready||!vActive)return;let k=idxOfFrame(f);if(k<0){vn.textContent='';return}if(F[idx].id!==f)show(k);vn.textContent='已同步关键帧 F'+String(f).padStart(3,'0')}
+vI.addEventListener('timeupdate',()=>{let f=vlabel(vI.currentTime);if(!vI.paused&&!vR.paused&&Math.abs(vR.currentTime-vI.currentTime)>.45){vSyncing=true;try{vR.currentTime=vI.currentTime}catch(e){}}vSyncKey(f)})
+vI.addEventListener('play',()=>{setTimeout(()=>{if(!vI.paused&&vR.paused)vR.play().catch(()=>{})},120)})
+vI.addEventListener('pause',()=>{vR.pause();try{vR.currentTime=vI.currentTime}catch(e){}})
+vI.addEventListener('ended',()=>{vp.textContent='▶ 播放'})
+function vplay(){if(vI.paused){if(vI.ended||vI.currentTime>=(119/15)-.01){vI.currentTime=0;vR.currentTime=0}vActive=true;vStartBoth();vp.textContent='Ⅱ 暂停'}else{vI.pause();vR.pause();vp.textContent='▶ 播放'}}
+vp.onclick=vplay
+function vseekFrame(k){vActive=true;let t=k/15;try{vI.currentTime=t;vR.currentTime=t}catch(e){}vlabel(t);if(window.ready){let i=idxOfFrame(k);if(i>=0)show(i)}}
+vs.oninput=()=>{vActive=true;let k=+vs.value,t=k/15;try{vI.currentTime=t;vR.currentTime=t}catch(e){}vlabel(t)}
+Array.from(document.querySelectorAll('#vidmodal [data-kf]')).forEach(b=>b.onclick=()=>{try{vI.pause();vR.pause()}catch(e){}vp.textContent='▶ 播放';vseekFrame(+b.dataset.kf)})
+$('vidbtn').onclick=()=>{vm.hidden=false;vActive=false;vI.load();vR.load()}
+$('vidclose').onclick=()=>{vI.pause();vR.pause();vm.hidden=true;vp.textContent='▶ 播放'}
+vm.addEventListener('click',e=>{if(e.target===vm)$('vidclose').onclick()})
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!vm.hidden)$('vidclose').onclick()})
+})()
 </script></html>

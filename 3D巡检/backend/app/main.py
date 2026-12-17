@@ -4605,10 +4605,14 @@ def motion_evidence_export(case_id: str, payload: dict[str, Any] = Body(default=
     except motion_demo.MotionDemoError as exc:
         raise HTTPException(status_code=exc.status, detail=exc.message) from exc
     except (ValueError, OSError) as exc:
-        raise HTTPException(status_code=409, detail="点云数据不完整，请重新生成") from exc
-    return Response(data, media_type="application/zip", headers={
-        "Content-Disposition": 'attachment; filename="inspection.zip"'
-    })
+        raise HTTPException(
+            status_code=409, detail="点云数据不完整，请重新生成"
+        ) from exc
+    return Response(
+        data,
+        media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="inspection.zip"'},
+    )
 
 
 @app.get("/api/motion/cases/{case_id}/report")
